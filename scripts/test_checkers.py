@@ -325,14 +325,6 @@ def main():
         ev = d / "hc-evidence.md"
         ev.write_text("hard condition evidence\n", encoding="utf-8")
         numbers = d / "b-numbers.json"
-        # 全 measured 且证据齐备的合法台账（判据由 check_release_conditions.py 复用）
-        numbers.write_text(json.dumps({
-            "schema": 1, "status": "measured",
-            "items": [{"id": i, "status": "measured", "ctest_case": f"IR_{i}",
-                       "fields": {"metric": 1}, "evidence": str(ev),
-                       "verified_by": str(ev), "verified_at": "2026-11-07"}
-                      for i in ("P3", "P6", "P7", "P8", "P9", "P10", "P11")],
-        }), encoding="utf-8")
         ir_snap = d / "ctest-snapshot.txt"
         ir_snap.write_text(make_ctest_snapshot(["IR1", "IR7"], [str(d / "fake-build")]),
                            encoding="utf-8")
@@ -360,6 +352,27 @@ def main():
 
 - 结论: 通过（硬条件已闭环）：按台账复验方式继续。
 """, encoding="utf-8")
+
+        # 全 measured 合法台账：权威字段全集 + P7/P8 合规白名单 + 独立签（v3.12-发布门豁免字段机器判据）
+        from check_release_conditions import EXPECTED_FIELDS
+        exempt = [
+            {"item": "P7", "field": "deny_non_loopback", "reason": "server 仅绑 loopback",
+             "evidence": str(ev)},
+            {"item": "P8", "field": "join_triggers_full", "reason": "无真实 WAL 出口",
+             "evidence": str(ev)},
+        ]
+        num_items = []
+        for i in ("P3", "P6", "P7", "P8", "P9", "P10", "P11"):
+            f = {k: (0 if k in ("callback_reconnect_attempts", "peer_notify_leak") else 1)
+                 for k in EXPECTED_FIELDS[i]}
+            for k in ("deny_non_loopback", "join_triggers_full"):
+                f.pop(k, None)
+            num_items.append({"id": i, "status": "measured", "ctest_case": f"IR_{i}",
+                              "fields": f, "evidence": str(ev),
+                              "verified_by": str(verified_ev), "verified_at": "2026-11-07"})
+        numbers.write_text(json.dumps({"schema": 1, "status": "measured",
+                                       "items": num_items, "unavailable_exempt": exempt}),
+                           encoding="utf-8")
 
         def ledger(hc_closed, b_numbers, irs, gate_text, verified=True,
                    required=None):
