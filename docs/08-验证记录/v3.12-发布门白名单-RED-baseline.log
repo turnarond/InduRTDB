@@ -1,0 +1,2 @@
+B4 (P7 缺 deny_non_loopback 且无白名单) 旧 checker ok= True
+RED 成立条件: ok=True（旧 checker 漏检）；GREEN 后应为 False
