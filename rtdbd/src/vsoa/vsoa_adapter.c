@@ -33,6 +33,7 @@
 #include <vsoa_server.h>
 #include "vsoa_sync_protocol.h"   /* S2：同步通道专有 POD */
 #include "cluster/rtdbd_sync_logic.h" /* S2：delta 扫描/WAIT 阈值纯逻辑 */
+#include "cluster/rtdbd_snapshot_apply.h" /* S5e：受控 view 栅门（apply 期间不发布混合态） */
 #include "cluster/rtdbd_epoch.h"      /* S1：全局 epoch */
 #include "rtdbd_notify_latency.h"     /* S4：VSOA NOTIFY 延迟旁路环 */
 #include "cluster/rtdbd_digest.h"     /* S1：点集摘要 */
@@ -660,6 +661,14 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         ps->value_digest = rq.value_digest; ps->n_points = rq.n_points;
         memcpy(ps->node_id, rq.node_id, sizeof(ps->node_id));
         ps->valid = true;
+        /* S5e 受控 view 栅门：apply 期间不发布混合态（旧 epoch + 新点值）。
+         * 复用 RTDBD_ST_INTERNAL 作临时不可服务态，不改协议常量。 */
+        if (rtdbd_snapshot_apply_is_applying()) {
+            out.param = NULL; out.param_len = 0u; out.data = NULL; out.data_len = 0u;
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
+            return;
+        }
         rtdbd_sync_hello_resp_t rp;
         memset(&rp, 0, sizeof(rp));
         sync_local_digest(a, &rp.struct_hash, &rp.value_digest, &rp.n_points);
@@ -726,6 +735,13 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         return;
     }
     if (kind == 2) { /* /sync/delta：游标水位（不宣称真实增量） */
+        /* S5e 受控 view 栅门：apply 期间不扫描混合态点集。 */
+        if (rtdbd_snapshot_apply_is_applying()) {
+            out.param = NULL; out.param_len = 0u; out.data = NULL; out.data_len = 0u;
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
+            return;
+        }
         rtdbd_sync_delta_req_t rq;
         memcpy(&rq, req, sizeof(rq));
         static rtdbd_sync_delta_rec_t recs[64];
@@ -1373,6 +1389,8 @@ bool rtdbd_vsoa_adapter_collect_source_candidates(rtdbd_vsoa_adapter_t *a,
                                                   const rtdbd_digest_t *local_digest)
 {
     if (!a || !out || cap == 0u || !local_node_id || !local_digest) return false;
+    /* S5e 受控 view 栅门：apply 期间本轮不纳入候选（拒绝发布混合态）。 */
+    if (rtdbd_snapshot_apply_is_applying()) return false;
     uint32_t n = 0u;
     for (uint32_t i = 0; i < RTDBD_VSOA_MAX_CLI && n < cap; ++i) {
         rtdbd_vsoa_cli_entry_t *e = &a->cli[i];

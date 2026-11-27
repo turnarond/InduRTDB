@@ -1,0 +1,44 @@
+/**
+ * @file rtdbd_snapshot_apply.h
+ * @brief S5e：rtdbd 内部"点集快照→本机点集受控应用"+ epoch 栅门。
+ *
+ * 边界（用户裁决）：原子性仅对 S2 同步受控 view 成立——applying 期间不发布新
+ * epoch，受控 view 通过 rtdbd_snapshot_apply_is_applying() 拒绝发布混合态；
+ * UDS/VSOA GET/LIST 与直连 SHM 读者仍可能看到逐点进度，**不宣称全局原子**。
+ * 本模块只调公开 indurtdb_h_* API，不进 libindurtdb public 头、不改 117 计数。
+ */
+#ifndef RTDBD_SNAPSHOT_APPLY_H_
+#define RTDBD_SNAPSHOT_APPLY_H_
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "indurtdb/indurtdb.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * 逐点应用快照。point_ids[i] 与 points[i] 一一对应（indurtdb_point_t 无 id 字段）。
+ * - 陈旧快照（snapshot_epoch < current）：整组拒绝，applied=failed=0，返回 false；
+ * - 成功：全部点写入后 rtdbd_epoch_advance_to(snapshot_epoch)，返回 true；
+ * - 失败（id 越界/只读点）：已写点不回滚、epoch 不推进，返回 false + 计数。
+ * 保真 value/type/quality/source_timestamp_ns；timestamp_ns 公开 API 无法回填。
+ */
+bool rtdbd_snapshot_apply(indurtdb_t *h, const uint32_t *point_ids,
+                          const indurtdb_point_t *points, uint32_t count,
+                          uint64_t snapshot_epoch, uint32_t *applied, uint32_t *failed);
+
+/** 受控 view 栅门查询：applying 期间 true。 */
+bool rtdbd_snapshot_apply_is_applying(void);
+
+/** 测试钩子：在逐点写之间回调（step 为已写点数）；产品构建为空实现。 */
+void rtdbd_snapshot_apply_set_hook(void (*hook)(uint32_t step));
+
+/** 仅供单测：重置 applying 状态。 */
+void rtdbd_snapshot_apply_reset_for_test(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* RTDBD_SNAPSHOT_APPLY_H_ */

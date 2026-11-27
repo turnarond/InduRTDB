@@ -95,6 +95,18 @@ if(TARGET test_c_candidate_set)
         ${PROJECT_SOURCE_DIR}/rtdbd/include ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
 
+# S5e：内部快照应用 + epoch 栅门单测（GLOB 已生成 target）。
+if(TARGET test_c_snapshot_apply)
+    target_sources(test_c_snapshot_apply PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_snapshot_apply.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_digest.c)
+    target_include_directories(test_c_snapshot_apply PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+    target_compile_definitions(test_c_snapshot_apply PRIVATE S5E_APPLY_HOOK)
+endif()
+
 # S2：同步 POD（纯头）+ cluster 纯逻辑单测（GLOB 已生成 target）。
 if(TARGET test_c_sync_protocol)
     target_include_directories(test_c_sync_protocol PRIVATE

@@ -1,0 +1,14 @@
+=== S5e 语义 RED：无 gate 直读可见混合态（卡定义）===
+命令: ./build-hc/tests/unit/test_c_snapshot_apply --gtest_filter='*UngatedDirectReadCanSeeMixedState'
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from SnapshotApplyTest
+[ RUN      ] SnapshotApplyTest.UngatedDirectReadCanSeeMixedState
+[       OK ] SnapshotApplyTest.UngatedDirectReadCanSeeMixedState (2 ms)
+[----------] 1 test from SnapshotApplyTest (2 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (2 ms total)
+[  PASSED  ] 1 test.
+RED 语义: 观测到 A/B 混合态（EXPECT_TRUE saw_mixed 成立）→ 证明仅 epoch 不够、需 gate 真接线
+构建前置 RED 另见 v3.12-S5e-RED-build-prerequisite.log
