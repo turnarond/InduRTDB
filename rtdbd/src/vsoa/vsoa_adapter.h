@@ -56,6 +56,9 @@ void rtdbd_vsoa_adapter_destroy(rtdbd_vsoa_adapter_t *a);
 /* 启动并绑定 loopback 端口；port=0 表示由系统分配。成功返回 true，
  * bound_port 输出实际端口（供测试与运维定位）。 */
 bool rtdbd_vsoa_adapter_start(rtdbd_vsoa_adapter_t *a, uint16_t port, uint16_t *bound_port);
+/* S2b：跨机 bind——bind_addr 必须是具体 IPv4（拒 0.0.0.0），NULL 等价 loopback。 */
+bool rtdbd_vsoa_adapter_start_bind(rtdbd_vsoa_adapter_t *a, uint16_t port,
+                                   const char *bind_addr, uint16_t *bound_port);
 
 /* 供主循环合并（§8.3-3 单线程统一 poll）：把 VSOA 读 fd 填入 fd_set 并驱动
  * 事件循环——所有回调（含命令处理）都在 input_fds 中被调用，故业务回调不得

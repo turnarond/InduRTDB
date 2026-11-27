@@ -1,0 +1,53 @@
+/**
+ * @file vsoa_connector.h
+ * @brief S2b：rtdbd 内部 VSOA peer connector + 跨机 bind/入站 apply 纯逻辑判据。
+ *
+ * 纯逻辑函数（bind 地址校验/peers-file 解析/入站页校验）无 SDK 依赖，unit 可直测；
+ * connector 生命周期/fd 分流仅在 INDURTDB_ENABLE_VSOA 构建暴露（产品 rtdbd）。
+ */
+#ifndef RTDBD_VSOA_CONNECTOR_H_
+#define RTDBD_VSOA_CONNECTOR_H_
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** bind 地址必须是具体 IPv4（拒绝 0.0.0.0 / 非 IP）；loopback 允许（host mock server 侧）。 */
+bool rtdbd_connector_bind_addr_valid(const char *addr);
+
+typedef struct {
+    char addr[64];
+    char node_id[32];
+} rtdbd_connector_peer_t;
+
+/** 解析 "<addr> <node_id>" 行（peers-file 格式），排除 self_addr；返回写入条数。 */
+uint32_t rtdbd_connector_parse_peers(const char *text, size_t len,
+                                     rtdbd_connector_peer_t *out, uint32_t cap,
+                                     const char *self_addr);
+
+/** 入站 apply 单页判据：header 长度、total_pages ≤ 8、page_index < total_pages、
+ *  n_points ≤ 63；不满足返回 false。 */
+bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len);
+
+#ifdef INDURTDB_ENABLE_VSOA
+#include <sys/select.h>
+#include <vsoa_client.h>
+/* 产品侧 connector：每个 peer 一个 client，connect + hello；fd/input 并入主循环。
+ * 不透明类型，创建/销毁走下面 API。 */
+typedef struct rtdbd_connector rtdbd_connector_t;
+
+rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, uint32_t n,
+                                           const char *token, const char *service_id);
+void rtdbd_connector_destroy(rtdbd_connector_t *c);
+int  rtdbd_connector_fds(rtdbd_connector_t *c, fd_set *rfds); /* 返回并入 fd 数 */
+void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* RTDBD_VSOA_CONNECTOR_H_ */

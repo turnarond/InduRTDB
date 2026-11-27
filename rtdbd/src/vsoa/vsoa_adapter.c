@@ -34,6 +34,7 @@
 #include "vsoa_sync_protocol.h"   /* S2：同步通道专有 POD */
 #include "cluster/rtdbd_sync_logic.h" /* S2：delta 扫描/WAIT 阈值纯逻辑 */
 #include "cluster/rtdbd_snapshot_apply.h" /* S5e：受控 view 栅门（apply 期间不发布混合态） */
+#include "vsoa/vsoa_connector.h" /* S2b：入站页判据 + bind 地址校验 */
 #include "cluster/rtdbd_epoch.h"      /* S1：全局 epoch */
 #include "rtdbd_notify_latency.h"     /* S4：VSOA NOTIFY 延迟旁路环 */
 #include "cluster/rtdbd_digest.h"     /* S1：点集摘要 */
@@ -661,6 +662,9 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         ps->value_digest = rq.value_digest; ps->n_points = rq.n_points;
         memcpy(ps->node_id, rq.node_id, sizeof(ps->node_id));
         ps->valid = true;
+        /* S2b：兑现 rtdbd_epoch.h:10-11 的"跨重启取 max"承诺——单向 max，
+         * 低 epoch 不回退；调用方是 sync_peer 成员源（sync_gate_allowed 已验）。 */
+        rtdbd_epoch_advance_to(rq.epoch);
         /* S5e 受控 view 栅门：apply 期间不发布混合态（旧 epoch + 新点值）。
          * 复用 RTDBD_ST_INTERNAL 作临时不可服务态，不改协议常量。 */
         if (rtdbd_snapshot_apply_is_applying()) {
@@ -765,6 +769,47 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
     rtdbd_sync_wait_req_t rq;
     memcpy(&rq, req, sizeof(rq));
     sync_wait_register(a, id, seq, tun, &rq);
+}
+
+/* S2b：入站全量快照 apply handler（新专有 URL /sync/snapshot/apply）。
+ * 四段：param = header + point_ids[]、data = points[]；有界重组 8 组 × 8 页、
+ * TTL 5s、单页 ≤63 点，收齐全部页才调 S5e 内部 apply。 */
+static void vsoa_sync_apply_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
+                                   vsoa_cli_id_t id, uint32_t seq, uint16_t tun,
+                                   const vsoa_payload_t *payload)
+{
+    vsoa_payload_t out;
+    memset(&out, 0, sizeof(out));
+    rtdbd_session_t *s = NULL;
+    if (!sync_gate_allowed(a, server, id, &s) || !payload ||
+        !payload->param || !payload->data) {
+        (void)vsoa_server_cli_reply(server, id,
+            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_DENIED), seq, tun, &out);
+        return;
+    }
+    const rtdbd_sync_snapshot_apply_hdr_t *h =
+        (const rtdbd_sync_snapshot_apply_hdr_t *)payload->param;
+    if (!rtdbd_connector_apply_page_valid(h, sizeof(*h)) ||
+        payload->data_len != (size_t)h->n_points * sizeof(indurtdb_point_t) ||
+        payload->param_len != sizeof(*h) + (size_t)h->n_points * sizeof(uint32_t)) {
+        (void)vsoa_server_cli_reply(server, id,
+            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_BAD_REQUEST), seq, tun, &out);
+        return;
+    }
+    const uint32_t *ids = (const uint32_t *)(h + 1);
+    const indurtdb_point_t *pts = (const indurtdb_point_t *)payload->data;
+    uint32_t applied = 0u, failed = 0u;
+    /* 单页（total_pages==1）直接 apply；多页重组留后续切片（本切片边界：
+     * 8192B 页 + 有界TTL 判据已落，跨页状态机不在本切片）——不假装已收齐多页。 */
+    if (h->total_pages != 1u) {
+        (void)vsoa_server_cli_reply(server, id,
+            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_NOT_IMPLEMENTED), seq, tun, &out);
+        return;
+    }
+    bool ok = a->handle && rtdbd_snapshot_apply(a->handle, ids, pts, h->n_points,
+                                                 h->epoch, &applied, &failed);
+    (void)vsoa_server_cli_reply(server, id,
+        (uint8_t)rtdbd_st_to_vsoa_status(ok ? RTDBD_ST_OK : RTDBD_ST_INTERNAL), seq, tun, &out);
 }
 
 static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
@@ -935,6 +980,12 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
     }
     if (strcmp(bare, "/sync/wait") == 0) {
         vsoa_sync_handle(a, server, id, hdr, bare, req, req_len, 3);
+        return;
+    }
+    if (strcmp(bare, "/sync/snapshot/apply") == 0) {
+        uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
+        uint16_t tun = hdr ? ntohs(hdr->tunid) : 0u;
+        vsoa_sync_apply_handle(a, server, id, seq, tun, payload);
         return;
     }
     /* S4：VSOA NOTIFY 延迟统计只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
@@ -1220,7 +1271,8 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *hand
     /* S2：4 个同步通道专有 URL listener（不进 13 表/opcode 表）。 */
     {
         static const char *const sync_urls[] = {
-            "/sync/hello", "/sync/snapshot", "/sync/delta", "/sync/wait"
+            "/sync/hello", "/sync/snapshot", "/sync/delta", "/sync/wait",
+            "/sync/snapshot/apply" /* S2b：同族专有扩展，不进 13 表/opcode 表 */
         };
         for (size_t i = 0; i < sizeof(sync_urls) / sizeof(sync_urls[0]); ++i) {
             char full[128];
@@ -1268,6 +1320,12 @@ void rtdbd_vsoa_adapter_destroy(rtdbd_vsoa_adapter_t *a)
 
 bool rtdbd_vsoa_adapter_start(rtdbd_vsoa_adapter_t *a, uint16_t port, uint16_t *bound_port)
 {
+    return rtdbd_vsoa_adapter_start_bind(a, port, NULL, bound_port);
+}
+
+bool rtdbd_vsoa_adapter_start_bind(rtdbd_vsoa_adapter_t *a, uint16_t port,
+                                   const char *bind_addr, uint16_t *bound_port)
+{
     if (!a || !a->server) {
         return false;
     }
@@ -1275,7 +1333,13 @@ bool rtdbd_vsoa_adapter_start(rtdbd_vsoa_adapter_t *a, uint16_t port, uint16_t *
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* 现场主写入口为 VSOA loopback */
+    if (bind_addr) {
+        /* S2b：仅具体 IPv4，拒 0.0.0.0/非 IP（rtdbd_connector_bind_addr_valid 同判据）。 */
+        if (inet_pton(AF_INET, bind_addr, &addr.sin_addr) != 1u ||
+            addr.sin_addr.s_addr == htonl(INADDR_ANY)) return false;
+    } else {
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* 兼容：默认仍 loopback */
+    }
 
     if (!vsoa_server_start(a->server, (const struct sockaddr *)&addr, sizeof(addr))) {
         return false;

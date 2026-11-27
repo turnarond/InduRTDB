@@ -22,6 +22,11 @@ extern "C" {
  * 偏离 13 号:193 的 128KB/160 帧——S2b 扩缓冲后再对齐。 */
 #define RTDBD_SYNC_RESP_MAX      8192u
 #define RTDBD_SYNC_WAIT_MAX      16u
+/* S2b 入站 apply：四段分离 param=header+point_ids、data=points[]。
+ * 单页 ≤63 点：param 56+63*4=308B、data 63*128=8064B < 8192B（尺寸预算见 S2b 卡）。 */
+#define RTDBD_SYNC_APPLY_MAX_POINTS 63u
+#define RTDBD_SYNC_APPLY_MAX_PAGES  8u
+#define RTDBD_SYNC_APPLY_TTL_MS     5000u
 #define RTDBD_SYNC_WAIT_TIMEOUT_MS 3000u
 
 /* hello：版本 1，交换 epoch + S1 digest 数值字段 + node_id（不含 hex）。 */
@@ -83,6 +88,17 @@ typedef struct {
     uint32_t reserved;
 } rtdbd_sync_snapshot_resp_t;
 
+/* S2b 入站 apply header（走 param；point_ids[] 紧随 param header 之后，points[] 走 data）。
+ * 56B = epoch(8) + node_id(32) + total_pages(4) + page_index(4) + n_points(4) + reserved(4)。 */
+typedef struct {
+    uint64_t epoch;
+    char     node_id[RTDBD_PEER_NODE_ID_MAX];
+    uint32_t total_pages;
+    uint32_t page_index;
+    uint32_t n_points;
+    uint32_t reserved;
+} rtdbd_sync_snapshot_apply_hdr_t;
+
 /* WAIT：D5 异步 + 可选 N-1 ack、超时不回滚。 */
 typedef struct {
     uint64_t min_epoch;
@@ -113,6 +129,7 @@ RTDBD_STATIC_ASSERT(sizeof(rtdbd_sync_delta_rec_t) == 88u, "sync delta rec layou
 RTDBD_STATIC_ASSERT(sizeof(rtdbd_sync_delta_resp_t) == 16u, "sync delta resp layout");
 RTDBD_STATIC_ASSERT(sizeof(rtdbd_sync_snapshot_req_t) == 8u, "sync snapshot req layout");
 RTDBD_STATIC_ASSERT(sizeof(rtdbd_sync_snapshot_resp_t) == 16u, "sync snapshot resp layout");
+RTDBD_STATIC_ASSERT(sizeof(rtdbd_sync_snapshot_apply_hdr_t) == 56u, "sync apply hdr layout");
 RTDBD_STATIC_ASSERT(sizeof(rtdbd_sync_wait_req_t) == 16u, "sync wait req layout");
 RTDBD_STATIC_ASSERT(sizeof(rtdbd_sync_wait_resp_t) == 8u, "sync wait resp layout");
 RTDBD_STATIC_ASSERT(sizeof(indurtdb_point_t) == 128u, "sync snapshot point layout");

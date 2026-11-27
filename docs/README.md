@@ -56,6 +56,8 @@
 
 > **2026-11-27 生产发布 S5e rtdbd 内部快照应用补登记**：[`v3.12-S5e-rtdbd内部快照应用`](./02-需求文档/changes/v3.12-S5e-rtdbd内部快照应用.md)。按用户裁决"S3 不落 shm → rtdbd 内受控应用"，在 cluster 新增内部 apply（point_ids 映射、真失败路径、陈旧拒绝、失败不回滚）+ epoch 栅门**真接线**到 3 处同步受控 view（hello/delta/候选集）；原子性仅同步受控 view，GET/LIST/直连 SHM 仍可能见逐点进度，不宣称全局原子。两轮评审（首轮 3 P0：失败注入假绿/id 映射缺失/语义原子夸大 → v2 全修 → 终验通过）；unit 6 测（RED 反例+GREEN 正例+失败陈旧负例）、语义 RED 与构建前置 RED 双归档、`ai-independent` 独立第二签落盘；117 守卫绿、门禁 ALL GREEN、OFF 75/75、ON 83/83、AArch64 ELF 零警告、发布门仍 FAIL 7、P10/P11 pending、不放行。本切片在 `feature/sync-apply-internal` 分支、未合入。
 
+> **2026-11-27 生产发布 S2b 跨机 connector 补登记**：[`v3.12-S2b-跨机同步connector`](./02-需求文档/changes/v3.12-S2b-跨机同步connector.md)。两轮评审（首轮 2 P0：127.0.0.2 loopback 真取不可证伪 / 入站 POD 8372B>8192B → v2 真实非 loopback 地址 192.168.30.210 + param/data 四段分离 308B/8064B 全修 → 终验通过）。部分实施：connector 建连+fd/input 分流、跨机 bind（禁 0.0.0.0）、hello epoch 取 max、入站单页 apply、P7 豁免撤销、unit 5 测绿；117 绿、OFF 76/76、ON 85/85、AArch64 ELF 零警告、发布门仍 FAIL 7。**缺口如实标注**：多页重组/主动 hello RPC/host mock e2e 真取/独立签留后续切片，P10 三字段仍不可真取、P7 fields 未填真值、status 仍 pending、不放行。本切片在 `feature/sync-connector` 分支（含合入的 release-gate-exempt 前置）、未合入。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`

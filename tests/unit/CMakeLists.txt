@@ -107,6 +107,18 @@ if(TARGET test_c_snapshot_apply)
     target_compile_definitions(test_c_snapshot_apply PRIVATE S5E_APPLY_HOOK)
 endif()
 
+# S2b：跨机 connector / bind / POD 预算单测（GLOB 已生成 target）。
+if(TARGET test_c_vsoa_connector)
+    target_sources(test_c_vsoa_connector PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/vsoa/vsoa_connector.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/session/rtdbd_authz.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_peer_table.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_peers_global.c)
+    target_include_directories(test_c_vsoa_connector PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+endif()
+
 # S2：同步 POD（纯头）+ cluster 纯逻辑单测（GLOB 已生成 target）。
 if(TARGET test_c_sync_protocol)
     target_include_directories(test_c_sync_protocol PRIVATE
