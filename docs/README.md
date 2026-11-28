@@ -64,6 +64,8 @@
 
 > **2026-11-28 生产发布本地写推进 epoch 补登记**：[`v3.12-本地写推进epoch`](./02-需求文档/changes/v3.12-本地写推进epoch.md)。F3b 30s 现场取证实锤 6 板 epoch 全 0、本地写不推进 → 不收敛；本切片在 dispatch 成功唯一出口挂 `rtdbd_epoch_next()`（VSOA/UDS 覆盖、失败写不推进、apply/config 不污染）+ 4 target 补链 + unit 写前后 epoch 断言；两轮评审（首轮无 P0、1 P1 补链漏 hc_agent + 5 P2 全修 → 终验通过）；RED 归档、GREEN 全绿、门禁 ALL GREEN、117 绿、OFF 77/77、ON 86/86、AArch64 ELF 零警告、发布门仍 FAIL 7。**F3b 现场复测另授权**，P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/epoch-on-write` 分支、未合入。
 
+> **2026-11-28 生产发布 connector 出站 URL 前缀修复补登记**：[`v3.12-connector-出站URL前缀修复`](./02-需求文档/changes/v3.12-connector-出站URL前缀修复.md)。F3b 复测暴露 connector 两处出站 URL（`/sync/hello`、`/sync/snapshot/full`）缺 `/indurtdb/v1` 前缀 → 跨机 epoch 不传播、不收敛。两轮评审（首轮 1 P0 函数落点 OFF 宏矛盾 + 3 P1 + 2 P2 全修 → 终验通过）；实施：include 移出 #ifdef、两 URL 函数置无条件区（宏单一来源）、出站改用函数、unit OFF 构建全路径断言 GREEN（RED 归档）；门禁 ALL GREEN、117 绿、OFF 77/77、AArch64 ELF 零警告、发布门仍 FAIL 7。**integration active 候选测试因环境残留进程占 18998 回滚（诚实标注），ON ctest 6 项 VSOA 失败系同一残留端口占用非代码问题**；F3b 现场复测另授权，P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/connector-url-fix` 分支、未合入。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`

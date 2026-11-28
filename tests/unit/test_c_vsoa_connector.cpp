@@ -90,3 +90,16 @@ TEST(S2b, ApplyAbsorbRejectsOverBound)
     EXPECT_FALSE(rtdbd_connector_apply_absorb(1u, "n", 9u, 0u, ids, pts, 1u,
                                                out_ids, out_pts, &out_n)); // >8 页
 }
+
+/* URL 前缀修复（F3b 收敛阻塞）：出站 URL 必须带 /indurtdb/v1 版本段。 */
+TEST(S2b, ConnectorOutboundUrlsHaveVersionPrefix)
+{
+    const char *h = rtdbd_connector_sync_hello_url();
+    const char *p = rtdbd_connector_pull_full_url();
+    ASSERT_NE(h, nullptr);
+    ASSERT_NE(p, nullptr);
+    EXPECT_STREQ(h, "/indurtdb/v1/sync/hello");
+    EXPECT_STREQ(p, "/indurtdb/v1/sync/snapshot/full");
+    EXPECT_EQ(std::strncmp(h, "/indurtdb/v1/", 13), 0); // 删前缀即 FAIL
+    EXPECT_EQ(std::strncmp(p, "/indurtdb/v1/", 13), 0);
+}

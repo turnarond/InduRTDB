@@ -12,6 +12,18 @@
 #include <time.h>
 
 #include "vsoa/vsoa_sync_protocol.h"
+#include "vsoa/vsoa_adapter.h" /* RTDBD_VSOA_URL_PREFIX + POD 定义（无 VSOA SDK 符号，OFF 构建安全） */
+
+/* 出站 URL 单一来源（宏）——供连接器出站与单测共用，OFF 构建亦可见。 */
+const char *rtdbd_connector_sync_hello_url(void)
+{
+    return RTDBD_VSOA_URL_PREFIX "/sync/hello";
+}
+
+const char *rtdbd_connector_pull_full_url(void)
+{
+    return RTDBD_VSOA_URL_PREFIX "/sync/snapshot/full";
+}
 
 bool rtdbd_connector_bind_addr_valid(const char *addr)
 {
@@ -62,7 +74,6 @@ bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len)
 }
 
 #ifdef INDURTDB_ENABLE_VSOA
-#include "vsoa/vsoa_adapter.h" /* rtdbd_vsoa_hello_req_t（POD，无循环依赖） */
 
 /* 产品侧 connector（仅 VSOA 构建）：每 peer 一个 client，同步 connect；
  * fd/input 由主循环统一 poll 驱动；重连不在此 TU 做（SDK 限制回调内不可重连，
@@ -102,8 +113,8 @@ bool rtdbd_connector_send_sync_hello(rtdbd_connector_t *c, uint32_t idx)
     memset(&rq, 0, sizeof(rq));
     rq.epoch = 0u; /* 本机 epoch 由调用方注入时可覆盖；这里最小实现 */
     vsoa_url_t url; memset(&url, 0, sizeof(url));
-    static char url_buf[] = "/sync/hello";
-    url.url = url_buf; url.url_len = strlen(url_buf);
+    url.url = (char *)rtdbd_connector_sync_hello_url();
+    url.url_len = strlen(url.url);
     vsoa_payload_t pl; memset(&pl, 0, sizeof(pl));
     pl.data = (char *)&rq; pl.data_len = sizeof(rq);
     return vsoa_client_call(c->clients[idx], VSOA_CLIENT_RPC_METHOD_GET, &url, &pl,
@@ -161,8 +172,8 @@ bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t
     rq.page_index = page_index;
     rq.page_size = RTDBD_SYNC_APPLY_MAX_POINTS; /* 63 点/页 */
     vsoa_url_t url; memset(&url, 0, sizeof(url));
-    static char url_buf[] = "/sync/snapshot/full";
-    url.url = url_buf; url.url_len = strlen(url_buf);
+    url.url = (char *)rtdbd_connector_pull_full_url();
+    url.url_len = strlen(url.url);
     vsoa_payload_t pl; memset(&pl, 0, sizeof(pl));
     pl.data = (char *)&rq; pl.data_len = sizeof(rq);
     return vsoa_client_call(c->clients[peer_idx], VSOA_CLIENT_RPC_METHOD_GET, &url, &pl,

@@ -1,0 +1,3 @@
+=== RED: URL 函数未实现，编译应失败 ===
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_vsoa_connector.cpp:97:21: error: ‘rtdbd_connector_sync_hello_url’ was not declared in this scope
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_vsoa_connector.cpp:98:21: error: ‘rtdbd_connector_pull_full_url’ was not declared in this scope

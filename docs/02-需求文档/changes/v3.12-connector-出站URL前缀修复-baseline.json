@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-11-28T13:37:08.951615+00:00",
+  "capturedAtNs": 1795873028951614675,
+  "artifacts": [
+    {
+      "path": "v3.12-connector-出站URL前缀修复.md",
+      "md5": "46eaef4c4dc1064e19b9f3085c45d5d8",
+      "size": 4930,
+      "mtimeNs": 1795873022637538680,
+      "birthNs": null
+    }
+  ]
+}

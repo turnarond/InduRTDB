@@ -18,6 +18,10 @@
 extern "C" {
 #endif
 
+/** 出站 URL（带版本段，宏单一来源；供连接器出站与单测共用，OFF 构建可见）。 */
+const char *rtdbd_connector_sync_hello_url(void);
+const char *rtdbd_connector_pull_full_url(void);
+
 /** bind 地址必须是具体 IPv4（拒绝 0.0.0.0 / 非 IP）；loopback 允许（host mock server 侧）。 */
 bool rtdbd_connector_bind_addr_valid(const char *addr);
 
