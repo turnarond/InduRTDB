@@ -62,6 +62,13 @@ bool rtdbd_connector_hello_ok(rtdbd_connector_t *c, uint32_t idx);
 bool rtdbd_connector_send_sync_hello(rtdbd_connector_t *c, uint32_t idx);
 const rtdbd_peer_digest_t *rtdbd_connector_peer_state(rtdbd_connector_t *c, uint32_t idx);
 uint32_t rtdbd_connector_n(rtdbd_connector_t *c);
+/** P10/P11：设置拉全量收齐后的 apply 回调（由 rtdbd.c 注入 S5e apply，避免 connector 依赖 handle）。 */
+typedef void (*rtdbd_connector_pull_apply_fn)(void *ctx, const uint32_t *ids,
+                                              const indurtdb_point_t *pts, uint32_t count,
+                                              uint64_t epoch);
+void rtdbd_connector_set_pull_apply(rtdbd_connector_pull_apply_fn fn, void *ctx);
+/** 发 /sync/snapshot/full 分页拉取（page_index 由调用方逐页递增）。 */
+bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t page_index);
 int  rtdbd_connector_fds(rtdbd_connector_t *c, fd_set *rfds); /* 返回并入 fd 数 */
 void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds);
 
