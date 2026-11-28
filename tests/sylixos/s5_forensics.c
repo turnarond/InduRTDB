@@ -232,7 +232,7 @@ static bool collect_sync_hello(vsoa_client_t *c, char *out_hex, size_t hex_cap,
     memset(&rq, 0, sizeof(rq));
     rq.epoch = 0u;
     rpc_reply_t r;
-    if (!call_rpc(c, "/sync/hello", &rq, sizeof(rq), &r) || r.status != 0x80u ||
+    if (!call_rpc(c, "/indurtdb/v1/sync/hello", &rq, sizeof(rq), &r) || r.status != 0x80u ||
         r.body_len != sizeof(rtdbd_sync_hello_resp_t)) return false;
     rtdbd_sync_hello_resp_t h;
     memcpy(&h, r.body, sizeof(h));
@@ -258,7 +258,7 @@ static bool peers_digest(vsoa_client_t *admin, char *out, size_t cap)
 int main(int argc, char **argv)
 {
     if (argc < 12) {
-        printf("usage: s5_forensics <f2|f3a|f4-before|f4-after|p10> <port> "
+        printf("usage: s5_forensics <f2|f3a|f4-before|f4-after|p10|write> <port> "
                "<plc-tok> <plc-svc> <admin-tok> <admin-svc> "
                "<peer-tok> <peer-svc> <self-addr> <out.json> <instance> "
                "[peer-port=18998] [peer-addr=loopback]\n");
@@ -449,6 +449,26 @@ int main(int argc, char **argv)
             (void)s5_field_set_unavailable(&cap, "digest_n_points",
                 "随 digest 一起降级：点集采集失败");
         }
+    } else if (strcmp(mode, "write") == 0) {
+        /* F3b 差异写入：argv[14]=point_id、argv[15]=value（argv[12/13] 为 peer port/addr）。 */
+        if (argc < 16) {
+            printf("[S5] write mode needs <peer-port> <peer-addr> <point_id> <value>\n");
+            printf("S5_RESULT: FAIL\n");
+            return 1;
+        }
+        rtdbd_write_req_t w;
+        memset(&w, 0, sizeof(w));
+        w.point_id = (uint32_t)atoi(argv[14]);
+        w.type = RTDBD_TYPE_INT32;
+        int32_t v = (int32_t)atoi(argv[15]);
+        memcpy(&w.value_bits, &v, sizeof(v));
+        rpc_reply_t wr;
+        bool ok = call_rpc(plc.c, "/indurtdb/v1/point/write", &w, sizeof(w), &wr) &&
+                  wr.status == 0x80u;
+        printf("[S5-write] point=%u value=%d status=0x%02x %s\n",
+               (unsigned)w.point_id, (int)v, (unsigned)wr.status, ok ? "OK" : "FAIL");
+        printf("S5_RESULT: %s\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
     } else if (strcmp(mode, "p10") == 0) {
         /* S2c 双源采集：源 A=sync_peer 身份连 peer server（18998/管理IP）取 /sync/hello；
          * 源 B=PLC 身份连 admin loopback（18999）取点集独立重算。两身份/两 server 分离。 */
@@ -467,16 +487,21 @@ int main(int argc, char **argv)
                                        a_node, sizeof(a_node));
         bool b_ok = collect_digest(plc.c, b_hex, sizeof(b_hex), &b_n);
         if (acli.c) vsoa_client_close(acli.c);
+        static char a_hex_json[192], a_node_json[96], b_hex_json[192];
+        (void)snprintf(a_hex_json, sizeof(a_hex_json), "\"%s\"", a_hex);
+        (void)snprintf(a_node_json, sizeof(a_node_json), "\"%s\"", a_node);
+        /* collect_digest 已返回带引号 JSON 字符串，不再二次包裹 */
+        (void)snprintf(b_hex_json, sizeof(b_hex_json), "%s", b_hex);
         if (a_ok) {
-            (void)s5_field_set_on_site(&cap, "digest_source_a", a_hex);
+            (void)s5_field_set_on_site(&cap, "digest_source_a", a_hex_json);
             (void)s5_field_set_u64(&cap, "digest_a_n_points", (uint64_t)a_n, S5_SRC_ON_SITE);
-            (void)s5_field_set_on_site(&cap, "sync_hello_node_id", a_node);
+            (void)s5_field_set_on_site(&cap, "sync_hello_node_id", a_node_json);
             (void)s5_field_set_u64(&cap, "sync_hello_epoch", a_epoch, S5_SRC_ON_SITE);
         } else {
             (void)s5_field_set_unavailable(&cap, "digest_source_a", "/sync/hello 采集失败");
         }
         if (b_ok) {
-            (void)s5_field_set_on_site(&cap, "digest_source_b", b_hex);
+            (void)s5_field_set_on_site(&cap, "digest_source_b", b_hex_json);
             (void)s5_field_set_u64(&cap, "digest_b_n_points", (uint64_t)b_n, S5_SRC_ON_SITE);
         } else {
             (void)s5_field_set_unavailable(&cap, "digest_source_b", "point/list+get 采集失败");
