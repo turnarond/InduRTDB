@@ -151,6 +151,11 @@ void rtdbd_vsoa_adapter_set_readonly_sources(rtdbd_vsoa_adapter_t *a,
 void rtdbd_vsoa_adapter_set_sync_node_id(rtdbd_vsoa_adapter_t *a, const char *node_id);
 /* S3：把 cli[].sync_state.valid 投影为选源候选 + 显式注入本机候选。
  * local_node_id/local_digest 必填（缺则 false 拒绝，避免 winner 漏本机）。 */
+typedef struct rtdbd_peer_digest rtdbd_peer_digest_t; /* 定义在 vsoa_connector.h，避免 include 循环 */
+/* P10/P11：把被动入站 cli[].sync_state.valid 投影为统一 peer_digest（供候选合并）。 */
+uint32_t rtdbd_vsoa_adapter_peer_digests(rtdbd_vsoa_adapter_t *a,
+                                         rtdbd_peer_digest_t *out, uint32_t cap);
+
 bool rtdbd_vsoa_adapter_collect_source_candidates(rtdbd_vsoa_adapter_t *a,
                                                   rtdbd_source_candidate_t *out, uint32_t cap,
                                                   const char *local_node_id,

@@ -119,6 +119,20 @@ if(TARGET test_c_vsoa_connector)
         ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
 
+# P10/P11：候选合并 + 双源反恒真 + 文件证据格式单测（GLOB 已生成 target）。
+if(TARGET test_c_p10p11_sync)
+    target_sources(test_c_p10p11_sync PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_select_source.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_digest.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/vsoa/vsoa_connector.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/session/rtdbd_authz.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_peer_table.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_peers_global.c)
+    target_include_directories(test_c_p10p11_sync PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+endif()
+
 # S2：同步 POD（纯头）+ cluster 纯逻辑单测（GLOB 已生成 target）。
 if(TARGET test_c_sync_protocol)
     target_include_directories(test_c_sync_protocol PRIVATE

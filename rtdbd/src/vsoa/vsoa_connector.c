@@ -73,8 +73,53 @@ bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len)
 struct rtdbd_connector {
     vsoa_client_t *clients[RTDBD_CONNECTOR_MAX_PEERS];
     uint8_t        hello_ok[RTDBD_CONNECTOR_MAX_PEERS]; /* 通用 hello 结果（0/1） */
+    rtdbd_peer_digest_t peer_state[RTDBD_CONNECTOR_MAX_PEERS]; /* 主动 /sync/hello 回包投影 */
     uint32_t n;
 };
+
+/* P10/P11：/sync/hello 异步回调——解析回包 digest 入 peer_state（主动源）。 */
+static void connector_sync_hello_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h, vsoa_payload_t *p)
+{
+    (void)c;
+    rtdbd_peer_digest_t *st = (rtdbd_peer_digest_t *)arg;
+    if (!h || h->status != 0x80u || !p || !p->data ||
+        p->data_len != sizeof(rtdbd_sync_hello_resp_t)) return;
+    rtdbd_sync_hello_resp_t r;
+    memcpy(&r, p->data, sizeof(r));
+    st->epoch = r.epoch;
+    st->struct_hash = r.struct_hash;
+    st->value_digest = r.value_digest;
+    st->n_points = r.n_points;
+    memcpy(st->node_id, r.node_id, sizeof(st->node_id) - 1u);
+    st->valid = true;
+}
+
+/* 发 /sync/hello 出站（通用 hello 成功后由主循环 tick 调用）。 */
+bool rtdbd_connector_send_sync_hello(rtdbd_connector_t *c, uint32_t idx)
+{
+    if (!c || idx >= c->n || !c->clients[idx] || !c->hello_ok[idx]) return false;
+    rtdbd_sync_hello_req_t rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.epoch = 0u; /* 本机 epoch 由调用方注入时可覆盖；这里最小实现 */
+    vsoa_url_t url; memset(&url, 0, sizeof(url));
+    static char url_buf[] = "/sync/hello";
+    url.url = url_buf; url.url_len = strlen(url_buf);
+    vsoa_payload_t pl; memset(&pl, 0, sizeof(pl));
+    pl.data = (char *)&rq; pl.data_len = sizeof(rq);
+    return vsoa_client_call(c->clients[idx], VSOA_CLIENT_RPC_METHOD_GET, &url, &pl,
+                            connector_sync_hello_cb, &c->peer_state[idx], NULL);
+}
+
+/* 取第 idx 个 peer 的主动 digest 状态（sync_tick 合并用）。 */
+const rtdbd_peer_digest_t *rtdbd_connector_peer_state(rtdbd_connector_t *c, uint32_t idx)
+{
+    return c && idx < c->n ? &c->peer_state[idx] : NULL;
+}
+
+uint32_t rtdbd_connector_n(rtdbd_connector_t *c)
+{
+    return c ? c->n : 0u;
+}
 
 /* 通用 hello 异步回调：只在主循环 input_fds 中触发，记录 status。 */
 static void connector_hello_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h, vsoa_payload_t *p)
@@ -163,6 +208,49 @@ void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds)
 }
 
 #endif /* INDURTDB_ENABLE_VSOA */
+
+/* ---- P10/P11：候选合并 + 拉全量文件证据 JSON（纯逻辑） ---- */
+uint32_t rtdbd_sync_candidates_merge(const rtdbd_peer_digest_t *passive, uint32_t n_passive,
+                                     const rtdbd_peer_digest_t *active, uint32_t n_active,
+                                     rtdbd_source_candidate_t *out, uint32_t cap,
+                                     const char *self_node_id)
+{
+    uint32_t n = 0u;
+    if (!out || cap == 0u) return 0u;
+    for (uint32_t src = 0u; src < 2u; ++src) {
+        const rtdbd_peer_digest_t *p = src == 0u ? passive : active;
+        uint32_t cnt = src == 0u ? n_passive : n_active;
+        if (!p) continue;
+        for (uint32_t i = 0u; i < cnt && n < cap; ++i) {
+            if (!p[i].valid || p[i].node_id[0] == '\0') continue;
+            if (self_node_id && strcmp(p[i].node_id, self_node_id) == 0) continue;
+            bool dup = false;
+            for (uint32_t j = 0u; j < n; ++j) {
+                if (strcmp(out[j].node_id, p[i].node_id) == 0) { dup = true; break; }
+            }
+            if (dup) continue; /* node_id 去重：主动源优先覆盖被动同节点（先到先得） */
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].epoch = p[i].epoch;
+            out[n].struct_hash = p[i].struct_hash;
+            out[n].value_digest = p[i].value_digest;
+            out[n].n_points = p[i].n_points;
+            memcpy(out[n].node_id, p[i].node_id, sizeof(out[n].node_id) - 1u);
+            out[n].valid = true;
+            ++n;
+        }
+    }
+    return n;
+}
+
+bool rtdbd_pull_evidence_json(const char *source_node_id, uint64_t epoch,
+                              uint32_t applied_n, char *out, size_t cap)
+{
+    if (!source_node_id || !out || cap == 0u) return false;
+    int n = snprintf(out, cap,
+        "{\"source_node_id\":\"%s\",\"epoch\":%llu,\"applied_n\":%u}",
+        source_node_id, (unsigned long long)epoch, (unsigned)applied_n);
+    return n > 0 && (size_t)n < cap;
+}
 
 /* ---- 入站多页重组（8 组 × 8 页 × 63 点，TTL 5s，单线程） ---- */
 #define RTDBD_APPLY_MAX_TOTAL (RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS)

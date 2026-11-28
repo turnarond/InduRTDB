@@ -1457,6 +1457,28 @@ void rtdbd_vsoa_adapter_set_sync_node_id(rtdbd_vsoa_adapter_t *a, const char *no
     a->sync_node_id[n] = '\0';
 }
 
+/* P10/P11：被动入站 cli[].sync_state → 统一 peer_digest（供候选合并）。 */
+uint32_t rtdbd_vsoa_adapter_peer_digests(rtdbd_vsoa_adapter_t *a,
+                                         rtdbd_peer_digest_t *out, uint32_t cap)
+{
+    if (!a || !out || cap == 0u) return 0u;
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < RTDBD_VSOA_MAX_CLI && n < cap; ++i) {
+        rtdbd_vsoa_cli_entry_t *e = &a->cli[i];
+        if (!e->used || !e->sync_state.valid) continue;
+        rtdbd_sync_peer_state_t *s = &e->sync_state;
+        memset(&out[n], 0, sizeof(out[n]));
+        out[n].epoch = s->epoch;
+        out[n].struct_hash = s->struct_hash;
+        out[n].value_digest = s->value_digest;
+        out[n].n_points = s->n_points;
+        memcpy(out[n].node_id, s->node_id, sizeof(out[n].node_id) - 1u);
+        out[n].valid = true;
+        ++n;
+    }
+    return n;
+}
+
 /* S3：投影 cli[].sync_state.valid 为选源候选 + 显式注入本机候选（见 adapter.h）。 */
 bool rtdbd_vsoa_adapter_collect_source_candidates(rtdbd_vsoa_adapter_t *a,
                                                   rtdbd_source_candidate_t *out, uint32_t cap,

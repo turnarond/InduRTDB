@@ -24,6 +24,7 @@ add_executable(rtdbd
     src/cluster/rtdbd_digest.c
     src/cluster/rtdbd_sync_logic.c
     src/cluster/rtdbd_snapshot_apply.c
+    src/cluster/rtdbd_select_source.c
     src/vsoa/vsoa_connector.c
     src/rtdbd_notify_latency.c
     src/session/rtdbd_session.c

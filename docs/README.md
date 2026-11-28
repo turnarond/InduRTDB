@@ -58,6 +58,8 @@
 
 > **2026-11-27 生产发布 S2b 跨机 connector 补登记**：[`v3.12-S2b-跨机同步connector`](./02-需求文档/changes/v3.12-S2b-跨机同步connector.md)。两轮评审（首轮 2 P0：127.0.0.2 loopback 真取不可证伪 / 入站 POD 8372B>8192B → v2 真实非 loopback 地址 192.168.30.210 + param/data 四段分离 308B/8064B 全修 → 终验通过）。部分实施：connector 建连+fd/input 分流、跨机 bind（禁 0.0.0.0）、hello epoch 取 max、入站单页 apply、P7 豁免撤销、unit 5 测绿；117 绿、OFF 76/76、ON 85/85、AArch64 ELF 零警告、发布门仍 FAIL 7。**2026-11-28 三缺口已补齐**：多页重组（8组×8页×63点/TTL5s/收齐才apply）、connector 主动 hello、非 loopback e2e 真取 `deny_non_loopback=130`（P7 4/4 字段齐）、独立签落盘；独立复验修 R1（hello body→data）/R2（未收齐返回 true），unit 7 测全绿。P10 三字段仍不可真取、P7/P8/P10/P11 status 仍 pending、发布门 FAIL 7 不放行。本切片在 `feature/sync-connector` 分支（含合入的 release-gate-exempt 前置）、未合入。
 
+> **2026-11-28 生产发布 P10/P11 真值路径补登记**：[`v3.12-P10P11-真值路径`](./02-需求文档/changes/v3.12-P10P11-真值路径.md)。两轮评审（首轮 4 P0：反恒真证据错位/可观测量POD不存在/出站POD不兼容/主动hello回包断层 → v2 全修 → 终验通过）。部分实施：/sync/hello 出站解析 peer_state、候选合并+选源 sync_tick、pull_full 文件证据、反恒真机检（P10 双赋/空表坏样本 RED）；unit 4 测 + check_s5_capture 9 项全绿、OFF 77/77、ON 86/86、门禁 ALL GREEN、117 绿、AArch64 ELF 零警告、发布门仍 FAIL 7。**缺口如实标注**：产品自动 /sync/snapshot/full 拉取+apply、s5_forensics p10/f3b 取数、6 板现场/F3b/独立签另授权；P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/p10p11-field-truth` 分支、未合入。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`

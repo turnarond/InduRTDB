@@ -34,6 +34,8 @@
 #ifdef INDURTDB_ENABLE_VSOA
 #include "vsoa/vsoa_adapter.h"
 #include "vsoa/vsoa_connector.h" /* S2b：peer connector fd 合并 */
+#include "cluster/rtdbd_select_source.h" /* P10/P11：选源 */
+#include "cluster/rtdbd_epoch.h" /* P10/P11：本机 epoch */
 #include <arpa/inet.h>    /* S2b：--vsoa-bind 具体 IPv4 校验 */
 #include <sys/select.h>   /* FD_SETSIZE / fd_set：§8.3-3 单线程统一 poll 用 */
 #endif
@@ -88,6 +90,7 @@ static indurtdb_t* g_h = NULL;
 
 /* ---- v3.12 M3.3 方案 A（§8.3-3 题 3）：VSOA adapter 接入生产主循环 ----
  * OFF 构建下以下代码全部被预处理裁掉，行为零变化。 */
+static const char* g_sync_node_id_global = NULL; /* P10/P11：sync_tick 用（OFF 构建 case 1009 也赋值） */
 #ifdef INDURTDB_ENABLE_VSOA
 static rtdbd_vsoa_adapter_t* g_vsoa = NULL;
 static bool     g_vsoa_enabled = false;
@@ -96,6 +99,7 @@ static const char* g_vsoa_port_file = NULL;
 static const char* g_vsoa_bind = NULL; /* S2b：跨机 bind 地址（NULL=loopback，拒 0.0.0.0） */
 static const char* g_peer_token = NULL;  /* S2b：connector sync_peer token（运行时传入，不入文档） */
 static const char* g_peer_service = NULL;
+static const char* g_pull_evidence_file = NULL; /* P10/P11：拉全量文件证据路径 */
 #ifdef INDURTDB_ENABLE_VSOA
 static rtdbd_connector_t* g_connector = NULL; /* S2b：peer connector（主循环 fd 合并） */
 #endif
@@ -2173,6 +2177,46 @@ static void uds_snapshot_restore(uint32_t slot, rtdbd_conn_t *c)
     }
 }
 
+/* P10/P11：同步 tick——合并主动/被动候选、选源，胜者非本机且 epoch 更高时写
+ * 拉全量文件证据（实际分页拉取由 host fixture/现场经 /sync/snapshot/full 驱动，
+ * 本切片不自动发起分页 call——不假装产品已自动拉全量）。 */
+#ifdef INDURTDB_ENABLE_VSOA
+static void rtdbd_p10p11_sync_tick(void)
+{
+    if (!g_connector || !g_vsoa) return;
+    rtdbd_peer_digest_t passive[8] = {}, active[8] = {};
+    uint32_t np = rtdbd_vsoa_adapter_peer_digests(g_vsoa, passive, 8u);
+    uint32_t na = 0u;
+    for (uint32_t i = 0u; i < 8u && na < 8u; ++i) {
+        const rtdbd_peer_digest_t *st = rtdbd_connector_peer_state(g_connector, i);
+        if (st && st->valid) { active[na++] = *st; }
+    }
+    rtdbd_source_candidate_t cands[16] = {};
+    const char *self = g_sync_node_id_global ? g_sync_node_id_global : "";
+    uint32_t nc = rtdbd_sync_candidates_merge(passive, np, active, na, cands, 16u, self);
+    if (nc == 0u) return;
+    rtdbd_source_result_t res;
+    if (!rtdbd_select_source(cands, nc, &res, NULL)) return;
+    if (res.winner_epoch <= rtdbd_epoch_current()) return; /* 低/同 epoch 不触发 */
+    if (strcmp(res.winner_node_id, self) == 0) return;      /* 本机胜出不拉 */
+    /* 首轮：对未发 sync hello 的 peer 发起（回包在后续 tick 进候选）。 */
+    for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
+        if (rtdbd_connector_hello_ok(g_connector, i) &&
+            !rtdbd_connector_peer_state(g_connector, i)->valid)
+            (void)rtdbd_connector_send_sync_hello(g_connector, i);
+    }
+    /* 文件证据：胜者存在即记录（实际 apply 由入站/fixture 驱动，不虚报 applied）。 */
+    if (g_pull_evidence_file) {
+        char js[512];
+        if (rtdbd_pull_evidence_json(res.winner_node_id, res.winner_epoch, 0u,
+                                     js, sizeof(js))) {
+            FILE *f = fopen(g_pull_evidence_file, "w");
+            if (f) { fputs(js, f); fputc('\n', f); fclose(f); }
+        }
+    }
+}
+#endif
+
 static void drain_deferred_actions(void)
 {
     rtdbd_defer_exec_t exec;
@@ -2259,6 +2303,7 @@ int main(int argc, char** argv)
         {"vsoa-bind",      required_argument, 0, 1010},
         {"peer-token",     required_argument, 0, 1011},
         {"peer-service",   required_argument, 0, 1012},
+        {"pull-evidence-file", required_argument, 0, 1013},
 #endif
         {"help",       no_argument,       0, 'h'},
         {0, 0, 0, 0}
@@ -2332,6 +2377,7 @@ int main(int argc, char** argv)
             break;
         case 1011: g_peer_token = optarg; break;
         case 1012: g_peer_service = optarg; break;
+        case 1013: g_pull_evidence_file = optarg; break;
         case 1010:
             {
                 struct in_addr a;
@@ -2363,6 +2409,7 @@ int main(int argc, char** argv)
             break;
         case 1009:
             sync_node_id = optarg;
+            g_sync_node_id_global = optarg; /* P10/P11：sync_tick 用 */
             break;
         case 'S': supervise = true; break;
         case 'P': pidfile = optarg; break;
@@ -2927,6 +2974,7 @@ int main(int argc, char** argv)
 #ifdef INDURTDB_ENABLE_VSOA
         /* S2：WAIT 延迟表 pump——回调内只登记、此处非阻塞回写（终验 P0-1）。 */
         if (g_vsoa) rtdbd_vsoa_adapter_wait_pump(g_vsoa);
+        rtdbd_p10p11_sync_tick(); /* P10/P11：选源 + 拉全量文件证据（非阻塞） */
 #endif
     }
 

@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "indurtdb/indurtdb.h"
+#include "cluster/rtdbd_select_source.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,6 +31,17 @@ uint32_t rtdbd_connector_parse_peers(const char *text, size_t len,
                                      rtdbd_connector_peer_t *out, uint32_t cap,
                                      const char *self_addr);
 
+/* P10/P11：选源候选的统一中间表示（被动入站 cli[].sync_state 与主动出站
+ * /sync/hello 回包都投影到此类型，再合并进 rtdbd_source_candidate_t）。 */
+typedef struct rtdbd_peer_digest {
+    uint64_t epoch;
+    uint64_t struct_hash;
+    uint64_t value_digest;
+    uint32_t n_points;
+    char     node_id[32];
+    bool     valid;
+} rtdbd_peer_digest_t;
+
 /** 入站 apply 单页判据：header 长度、total_pages ≤ 8、page_index < total_pages、
  *  n_points ≤ 63；不满足返回 false。 */
 bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len);
@@ -46,10 +58,24 @@ rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, u
 void rtdbd_connector_destroy(rtdbd_connector_t *c);
 /** 第 idx 个 peer 的通用 hello 是否已成功（0x80）。 */
 bool rtdbd_connector_hello_ok(rtdbd_connector_t *c, uint32_t idx);
+/** 发 /sync/hello 出站并解析回包到 peer_state（通用 hello 成功后调用）。 */
+bool rtdbd_connector_send_sync_hello(rtdbd_connector_t *c, uint32_t idx);
+const rtdbd_peer_digest_t *rtdbd_connector_peer_state(rtdbd_connector_t *c, uint32_t idx);
+uint32_t rtdbd_connector_n(rtdbd_connector_t *c);
 int  rtdbd_connector_fds(rtdbd_connector_t *c, fd_set *rfds); /* 返回并入 fd 数 */
 void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds);
 
 #endif
+
+/** 合并被动+主动两源为选源候选（去重 node_id、排除 self_node_id）；返回写入数。 */
+uint32_t rtdbd_sync_candidates_merge(const rtdbd_peer_digest_t *passive, uint32_t n_passive,
+                                     const rtdbd_peer_digest_t *active, uint32_t n_active,
+                                     rtdbd_source_candidate_t *out, uint32_t cap,
+                                     const char *self_node_id);
+
+/** 拉全量文件证据 JSON（source_node_id/epoch/applied_n + before/after digest 占位）。 */
+bool rtdbd_pull_evidence_json(const char *source_node_id, uint64_t epoch,
+                              uint32_t applied_n, char *out, size_t cap);
 
 /** 入站多页重组：单线程（adapter 回调线程）调用，无需锁。
  * 返回 true 表示本页正常吸收：out_count>0 为收齐完整点集、out_count==0 为尚未收齐

@@ -27,8 +27,8 @@ def check_capture(obj):
     if not isinstance(obj, dict):
         return ["top-level must be object"]
     # S5b：F4 分两态（f4-before/f4-after，主机侧比对），兼容 S5 的 f4。
-    if obj.get("mode") not in ("f2", "f3a", "f4", "f4-before", "f4-after"):
-        errs.append("mode must be f2|f3a|f4|f4-before|f4-after")
+    if obj.get("mode") not in ("f2", "f3a", "f4", "f4-before", "f4-after", "p10", "f3b"):
+        errs.append("mode must be f2|f3a|f4|f4-before|f4-after|p10|f3b")
     if not obj.get("node_id"):
         errs.append("node_id missing")
     fields = obj.get("fields")
@@ -48,8 +48,38 @@ def check_capture(obj):
                 errs.append(f"{key}: unavailable must have value=null")
             if not ent.get("reason"):
                 errs.append(f"{key}: unavailable missing reason")
-        if key in FORBIDDEN_ON_SITE and src != "unavailable":
+        p10_mode = obj.get("mode") in ("p10", "f3b")
+        p10_field = key in ("nodes_converged", "terminal_hash", "dict_max_snapshot_match")
+        if key in FORBIDDEN_ON_SITE and src != "unavailable" and not (p10_mode and p10_field):
             errs.append(f"{key}: must be unavailable (product semantics insufficient)")
+    # P10/P11：反恒真机检——若解除 unavailable 填入 on-site，必须有 A/B 双源 provenance、
+    # n_points>0（禁空表弱证据）、且两源 hex 不得标为同一 source（防同变量双赋）。
+    if obj.get("mode") in ("p10", "f3b", "f4-before", "f4-after"):
+        p10_keys = ("nodes_converged", "terminal_hash", "dict_max_snapshot_match")
+        onsite = [k for k in p10_keys if isinstance(fields.get(k), dict)
+                  and fields[k].get("_source") == "on-site"]
+        if onsite:
+            if obj.get("pointset_source") != "on-site-write":
+                errs.append("P10 on-site requires pointset_source=on-site-write")
+            for k in ("digest_source_a", "digest_source_b"):
+                e = fields.get(k)
+                if not isinstance(e, dict) or e.get("_source") != "on-site":
+                    errs.append(f"P10 on-site requires {k} on-site (A/B 双源)")
+            a = fields.get("digest_source_a", {})
+            b = fields.get("digest_source_b", {})
+            if isinstance(a, dict) and isinstance(b, dict) and \
+               a.get("value") == b.get("value") and a.get("provenance") == b.get("provenance"):
+                errs.append("P10 A/B 双源不得同值同 provenance（恒真假绿）")
+            for k in ("digest_a_n_points", "digest_b_n_points"):
+                e = fields.get(k)
+                if not isinstance(e, dict) or not isinstance(e.get("value"), int) or e["value"] <= 0:
+                    errs.append(f"P10 on-site requires {k}>0 (禁空表弱证据)")
+        pf = fields.get("machine_restart_pull_full")
+        if isinstance(pf, dict) and pf.get("_source") == "on-site":
+            for k in ("pull_full_source_node_id", "pull_full_epoch", "pull_full_applied_n"):
+                e = fields.get(k)
+                if not isinstance(e, dict) or e.get("_source") != "on-site":
+                    errs.append(f"P11 pull_full on-site requires {k} on-site evidence")
     # S5c：F4 态的 digest 与 digest_n_points 来源必须一致（防双侧 null 假绿/空表无机检）。
     if obj.get("mode") in ("f4-before", "f4-after", "f4"):
         dsrc = fields.get("digest", {}).get("_source") if isinstance(fields.get("digest"), dict) else None
@@ -117,6 +147,29 @@ def self_test():
         "fields": {"digest": {"value": "\"fnv1a64-v1:aa:bb:3\"",
                               "_source": "on-site", "reason": ""}},
     }
+    bad_p10_double_assign = {
+        "mode": "p10", "node_id": "x", "pointset_source": "on-site-write",
+        "fields": {
+            "terminal_hash": {"value": "fnv1a64-v1:aa:bb:3", "_source": "on-site"},
+            "dict_max_snapshot_match": {"value": "fnv1a64-v1:aa:bb:3", "_source": "on-site"},
+            "digest_source_a": {"value": "fnv1a64-v1:aa:bb:3", "_source": "on-site",
+                                "provenance": "/sync/hello"},
+            "digest_source_b": {"value": "fnv1a64-v1:aa:bb:3", "_source": "on-site",
+                                "provenance": "/sync/hello"},
+            "digest_a_n_points": {"value": 3, "_source": "on-site"},
+            "digest_b_n_points": {"value": 3, "_source": "on-site"},
+        },
+    }
+    bad_p10_empty = {
+        "mode": "p10", "node_id": "x", "pointset_source": "on-site-write",
+        "fields": {
+            "nodes_converged": {"value": 6, "_source": "on-site"},
+            "digest_source_a": {"value": "x", "_source": "on-site", "provenance": "a"},
+            "digest_source_b": {"value": "y", "_source": "on-site", "provenance": "b"},
+            "digest_a_n_points": {"value": 0, "_source": "on-site"},
+            "digest_b_n_points": {"value": 0, "_source": "on-site"},
+        },
+    }
     checks = [
         ("good sample", check_capture(good), True),
         ("unavailable mapped on-site", check_capture(bad_unavailable_mapped), False),
@@ -125,6 +178,8 @@ def self_test():
         ("deny_non_loopback mapped on-site", check_capture(bad_non_loopback), False),
         ("F3a duration mapped on-site", check_capture(bad_f3a), False),
         ("F4 digest on-site without n_points", check_capture(bad_f4_digest_no_n), False),
+        ("P10 A/B same value same provenance rejected", check_capture(bad_p10_double_assign), False),
+        ("P10 empty-set n_points=0 rejected", check_capture(bad_p10_empty), False),
     ]
     ok = True
     for name, errs, want_pass in checks:

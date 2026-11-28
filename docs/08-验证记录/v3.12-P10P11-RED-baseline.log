@@ -1,0 +1,11 @@
+=== P10P11 RED：合并/证据 API 未实现，编译应失败 ===
+-- Configuring done (0.5s)
+-- Generating done (0.2s)
+-- Build files have been written to: /home/yanchaodong/work/my_open_source/InduRTDB/build-hc
+CMAKE_RC=0
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_p10p11_sync.cpp:16:5: error: ‘rtdbd_peer_digest_t’ was not declared in this scope; did you mean ‘rtdbd_digest_t’?
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_p10p11_sync.cpp:16:40: error: expected primary-expression before ‘,’ token
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_p10p11_sync.cpp:16:42: error: ‘active’ was not declared in this scope; did you mean ‘ctime’?
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_p10p11_sync.cpp:17:5: error: ‘passive’ was not declared in this scope; did you mean ‘pause’?
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_p10p11_sync.cpp:24:18: error: ‘rtdbd_sync_candidates_merge’ was not declared in this scope
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_p10p11_sync.cpp:67:17: error: ‘rtdbd_pull_evidence_json’ was not declared in this scope
