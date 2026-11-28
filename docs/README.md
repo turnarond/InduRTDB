@@ -60,6 +60,8 @@
 
 > **2026-11-28 生产发布 P10/P11 真值路径补登记**：[`v3.12-P10P11-真值路径`](./02-需求文档/changes/v3.12-P10P11-真值路径.md)。两轮评审（首轮 4 P0：反恒真证据错位/可观测量POD不存在/出站POD不兼容/主动hello回包断层 → v2 全修 → 终验通过）。部分实施：/sync/hello 出站解析 peer_state、候选合并+选源 sync_tick、pull_full 文件证据、反恒真机检（P10 双赋/空表坏样本 RED）；unit 4 测 + check_s5_capture 9 项全绿、OFF 77/77、ON 86/86、门禁 ALL GREEN、117 绿、AArch64 ELF 零警告、发布门仍 FAIL 7。**缺口如实标注**：产品自动 /sync/snapshot/full 拉取+apply、s5_forensics p10/f3b 取数、6 板现场/F3b/独立签另授权；P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/p10p11-field-truth` 分支、未合入。
 
+> **2026-11-28 生产发布 S2c 双 VSOA 端口补登记**：[`v3.12-S2c-双VSOA端口`](./02-需求文档/changes/v3.12-S2c-双VSOA端口.md)。现场暴露单端口互斥（PLC 仅 loopback vs sync_peer 跨机 bind）→ 用户裁决双端口。两轮评审（首轮 3 P0：P10 源 A 被 sync_gate 拒 / sync_peer token 无注入载体 / S2b 测试必失效 → v2 全修 → 终验通过）。实施：adapter FULL/SYNC_ONLY + admin loopback:18999（PLC/sync_admin token）+ peer 管理IP:18998（sync_peer token）+ fd 三级分流 + WAIT 双 pump + connector 18998 + p10 源 A 改 sync_peer client；integration `test_vsoa_auth` 7/7 PASS（双 server 实测）、OFF 77/77、ON 86/86、门禁 ALL GREEN、117 绿、AArch64 ELF 零警告、发布门仍 FAIL 7。**现场 6 板双端口部署/p10 双源取证/F3b 物理注入另授权**，P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/p10p11-field-truth` 分支、未合入。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`

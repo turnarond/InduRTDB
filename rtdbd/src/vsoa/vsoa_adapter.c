@@ -108,6 +108,7 @@ struct rtdbd_vsoa_adapter {
     uint32_t            readonly_max_points;
     /* 回调内使用的响应缓冲：SDK 规定 payload 在回调返回后失效，故必须自备。 */
     uint8_t            resp[RTDBD_VSOA_RESP_MAX];
+    rtdbd_vsoa_mode_t  mode; /* S2c：FULL / SYNC_ONLY，决定 URL 注册面 */
 };
 
 /* 13 个镜像能力（doc 13 §7.1）；注册时补版本段前缀。 */
@@ -643,7 +644,7 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         return;
     }
     size_t expect = (kind == 0) ? sizeof(rtdbd_sync_hello_req_t)
-                  : (kind == 1) ? sizeof(rtdbd_sync_snapshot_req_t)
+                  : (kind == 1 || kind == 4) ? sizeof(rtdbd_sync_snapshot_req_t)
                   : (kind == 2) ? sizeof(rtdbd_sync_delta_req_t)
                                 : sizeof(rtdbd_sync_wait_req_t);
     if (!req || req_len != expect) {
@@ -734,6 +735,44 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
             }
             out.data = (uint8_t *)pts; out.data_len = (size_t)n * sizeof(indurtdb_point_t);
         }
+        (void)vsoa_server_cli_reply(server, id,
+            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
+        return;
+    }
+    if (kind == 4) { /* /sync/snapshot/full：出站拉取——param=apply_hdr+ids、data=points[] */
+        rtdbd_sync_snapshot_req_t rq;
+        memcpy(&rq, req, sizeof(rq));
+        uint32_t cap = rtdbd_sync_page_capacity(rq.page_size);
+        static indurtdb_point_t pts[512];
+        static uint32_t ids[512];
+        uint32_t n_all = 0u, maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
+        if (maxp > 512u) maxp = 512u;
+        for (uint32_t pid = 0; pid < maxp && n_all < 512u; ++pid) {
+            indurtdb_point_t pt;
+            if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
+            if (pt.name[0] == '\0') continue;
+            ids[n_all] = pid; pts[n_all] = pt; ++n_all;
+        }
+        uint32_t total_pages = rtdbd_sync_page_count(n_all, cap);
+        uint32_t start = rq.page_index * cap;
+        uint32_t n = (start < n_all && cap > 0u) ? (n_all - start < cap ? n_all - start : cap) : 0u;
+        rtdbd_sync_snapshot_apply_hdr_t hp;
+        memset(&hp, 0, sizeof(hp));
+        hp.epoch = rtdbd_epoch_current();
+        const char *ln = sync_local_node_id(a, s);
+        if (ln) { size_t k = strlen(ln); if (k >= sizeof(hp.node_id)) k = sizeof(hp.node_id) - 1u;
+                  memcpy(hp.node_id, ln, k); }
+        hp.total_pages = total_pages; hp.page_index = rq.page_index; hp.n_points = n;
+        out.param = (char *)a->resp;
+        out.param_len = sizeof(hp) + (size_t)n * sizeof(uint32_t);
+        if (out.param_len > RTDBD_VSOA_RESP_MAX) {
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
+            return;
+        }
+        memcpy(a->resp, &hp, sizeof(hp));
+        memcpy(a->resp + sizeof(hp), &ids[start], (size_t)n * sizeof(uint32_t));
+        if (n > 0u) { out.data = (uint8_t *)&pts[start]; out.data_len = (size_t)n * sizeof(indurtdb_point_t); }
         (void)vsoa_server_cli_reply(server, id,
             (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
         return;
@@ -999,6 +1038,10 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
         vsoa_sync_apply_handle(a, server, id, seq, tun, payload);
         return;
     }
+    if (strcmp(bare, "/sync/snapshot/full") == 0) {
+        vsoa_sync_handle(a, server, id, hdr, bare, req, req_len, 4);
+        return;
+    }
     /* S4：VSOA NOTIFY 延迟统计只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
     if (strcmp(bare, "/stats/notify") == 0) {
         uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
@@ -1173,6 +1216,12 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
 
 rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *handler)
 {
+    return rtdbd_vsoa_adapter_create_ex(handler, RTDBD_VSOA_MODE_FULL);
+}
+
+rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create_ex(const rtdbd_vsoa_handler_t *handler,
+                                                   rtdbd_vsoa_mode_t mode)
+{
     if (!handler || !handler->handle) {
         return NULL;
     }
@@ -1180,6 +1229,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *hand
     if (!a) {
         return NULL;
     }
+    a->mode = mode;
     a->handler = *handler;
     a->server = vsoa_server_create("{\"name\":\"indurtdb_rtdbd\",\"n\":1}");
     if (!a->server) {
@@ -1206,7 +1256,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *hand
         }
     }
     /* h-A：/session/rebind 专有 URL（订阅快照恢复），仿 hello 单独注册。 */
-    {
+    if (a->mode == RTDBD_VSOA_MODE_FULL) {
         static char rebind_full[128];
         int rk = snprintf(rebind_full, sizeof(rebind_full), "%s/session/rebind",
                           RTDBD_VSOA_URL_PREFIX);
@@ -1222,7 +1272,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *hand
             }
         }
     }
-    {
+    if (a->mode == RTDBD_VSOA_MODE_FULL) {
         static const char *const admin_urls[] = {"/sync/peers/set", "/sync/peers/get"};
         static char admin_full[2][128];
         for (size_t i = 0; i < sizeof(admin_urls) / sizeof(admin_urls[0]); ++i) {
@@ -1240,7 +1290,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *hand
             }
         }
     }
-    for (size_t i = 0; i < VSOA_MIRROR_COUNT; ++i) {
+    if (a->mode == RTDBD_VSOA_MODE_FULL) for (size_t i = 0; i < VSOA_MIRROR_COUNT; ++i) {
         char full[128];
         int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX,
                          VSOA_MIRROR_URLS[i]);
@@ -1260,7 +1310,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *hand
     }
     /* h-C 前置：4 只读 URL 单独注册（P0-1：漏注册则 SDK 回 status=3、分支不可达）。
      * 不进 13 镜像表（保持 opcode 冻结）；注册失败即 adapter 创建失败、不半实现。 */
-    {
+    if (a->mode == RTDBD_VSOA_MODE_FULL) {
         static const char *const ro_urls[] = {
             "/point/find_by_name", "/point/meta", "/point/list", "/logs"
         };
@@ -1283,7 +1333,8 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *hand
     {
         static const char *const sync_urls[] = {
             "/sync/hello", "/sync/snapshot", "/sync/delta", "/sync/wait",
-            "/sync/snapshot/apply" /* S2b：同族专有扩展，不进 13 表/opcode 表 */
+            "/sync/snapshot/apply",  /* S2b：入站同族专有扩展 */
+            "/sync/snapshot/full"    /* P10/P11：出站拉取同族专有扩展 */
         };
         for (size_t i = 0; i < sizeof(sync_urls) / sizeof(sync_urls[0]); ++i) {
             char full[128];
@@ -1301,7 +1352,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *hand
         }
     }
     /* S4：VSOA NOTIFY 延迟统计只读 URL listener（专有、不进 13 表）。 */
-    {
+    if (a->mode == RTDBD_VSOA_MODE_FULL) {
         char full[128];
         int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, "/stats/notify");
         if (k <= 0 || (size_t)k >= sizeof(full)) {

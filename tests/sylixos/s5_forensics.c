@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <time.h>
 
+#include <arpa/inet.h>
 #include <vsoa_client.h>
 #include <vsoa_parser.h>
 
@@ -21,6 +22,7 @@
 #include "vsoa/vsoa_adapter.h"
 #include "rtdbd_notify_latency.h"
 #include "cluster/rtdbd_digest.h"
+#include "vsoa/vsoa_sync_protocol.h"
 #include "s5_capture.h"
 
 #define S5_DIGEST_MAX_POINTS 256u  /* 取证点集上限（超出则降级 unavailable） */
@@ -61,7 +63,7 @@ static void on_rpc(void *arg, vsoa_client_t *c, vsoa_header_t *h, vsoa_payload_t
     }
 }
 
-static vsoa_client_t *make_client(uint16_t port)
+static vsoa_client_t *make_client_addr(uint16_t port, const char *addr_str)
 {
     vsoa_client_t *c = vsoa_client_create(NULL, NULL);
     if (!c) return NULL;
@@ -69,7 +71,10 @@ static vsoa_client_t *make_client(uint16_t port)
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (addr_str && *addr_str && inet_pton(AF_INET, addr_str, &addr.sin_addr) != 1) {
+        vsoa_client_close(c); return NULL;
+    }
+    if (!addr_str || !*addr_str) addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     struct timespec ts = { RPC_TIMEOUT_SEC, 0 };
     char info[256] = {0};
     if (!vsoa_client_connect(c, (struct sockaddr *)&addr, sizeof(addr),
@@ -78,6 +83,11 @@ static vsoa_client_t *make_client(uint16_t port)
         return NULL;
     }
     return c;
+}
+
+static vsoa_client_t *make_client(uint16_t port)
+{
+    return make_client_addr(port, NULL);
 }
 
 static bool call_rpc(vsoa_client_t *c, const char *url_str, const void *req,
@@ -214,6 +224,29 @@ static bool collect_digest(vsoa_client_t *plc, char *out_hex, size_t hex_cap, ui
 }
 
 /* S5d：读当前成员表并生成身份摘要（addr|node_id，不含 state）。 */
+/* P10/P11 源 A：/sync/hello 读 rtdbd 内部 sync_local_digest（独立取数路径）。 */
+static bool collect_sync_hello(vsoa_client_t *c, char *out_hex, size_t hex_cap,
+                               uint32_t *out_n, uint64_t *out_epoch, char *out_node, size_t node_cap)
+{
+    rtdbd_sync_hello_req_t rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.epoch = 0u;
+    rpc_reply_t r;
+    if (!call_rpc(c, "/sync/hello", &rq, sizeof(rq), &r) || r.status != 0x80u ||
+        r.body_len != sizeof(rtdbd_sync_hello_resp_t)) return false;
+    rtdbd_sync_hello_resp_t h;
+    memcpy(&h, r.body, sizeof(h));
+    (void)snprintf(out_hex, hex_cap, "fnv1a64-v1:%016llx:%016llx:%u",
+                   (unsigned long long)h.struct_hash,
+                   (unsigned long long)h.value_digest, (unsigned)h.n_points);
+    *out_n = h.n_points;
+    *out_epoch = h.epoch;
+    size_t k = strlen(h.node_id);
+    if (k >= node_cap) k = node_cap - 1u;
+    memcpy(out_node, h.node_id, k); out_node[k] = '\0';
+    return true;
+}
+
 static bool peers_digest(vsoa_client_t *admin, char *out, size_t cap)
 {
     rpc_reply_t r;
@@ -225,9 +258,10 @@ static bool peers_digest(vsoa_client_t *admin, char *out, size_t cap)
 int main(int argc, char **argv)
 {
     if (argc < 12) {
-        printf("usage: s5_forensics <f2|f3a|f4-before|f4-after> <port> "
+        printf("usage: s5_forensics <f2|f3a|f4-before|f4-after|p10> <port> "
                "<plc-tok> <plc-svc> <admin-tok> <admin-svc> "
-               "<peer-tok> <peer-svc> <self-addr> <out.json> <instance>\n");
+               "<peer-tok> <peer-svc> <self-addr> <out.json> <instance> "
+               "[peer-port=18998] [peer-addr=loopback]\n");
         printf("S5_RESULT: FAIL\n");
         return 1;
     }
@@ -414,6 +448,38 @@ int main(int argc, char **argv)
                 "现场点集采集失败（list/get/分页任一异常），不伪造摘要");
             (void)s5_field_set_unavailable(&cap, "digest_n_points",
                 "随 digest 一起降级：点集采集失败");
+        }
+    } else if (strcmp(mode, "p10") == 0) {
+        /* S2c 双源采集：源 A=sync_peer 身份连 peer server（18998/管理IP）取 /sync/hello；
+         * 源 B=PLC 身份连 admin loopback（18999）取点集独立重算。两身份/两 server 分离。 */
+        static char a_hex[160], b_hex[160], a_node[64];
+        uint32_t a_n = 0u, b_n = 0u;
+        uint64_t a_epoch = 0u;
+        uint16_t peer_port = argc > 12 ? (uint16_t)atoi(argv[12]) : 18998u;
+        const char *peer_addr = argc > 13 ? argv[13] : NULL;
+        s5_cli_t acli;
+        memset(&acli, 0, sizeof(acli));
+        memcpy(acli.token, argv[7], sizeof(acli.token) - 1u);
+        memcpy(acli.service_id, argv[8], sizeof(acli.service_id) - 1u);
+        acli.c = make_client_addr(peer_port, peer_addr);
+        bool a_ok = acli.c && hello(acli.c, &acli) &&
+                    collect_sync_hello(acli.c, a_hex, sizeof(a_hex), &a_n, &a_epoch,
+                                       a_node, sizeof(a_node));
+        bool b_ok = collect_digest(plc.c, b_hex, sizeof(b_hex), &b_n);
+        if (acli.c) vsoa_client_close(acli.c);
+        if (a_ok) {
+            (void)s5_field_set_on_site(&cap, "digest_source_a", a_hex);
+            (void)s5_field_set_u64(&cap, "digest_a_n_points", (uint64_t)a_n, S5_SRC_ON_SITE);
+            (void)s5_field_set_on_site(&cap, "sync_hello_node_id", a_node);
+            (void)s5_field_set_u64(&cap, "sync_hello_epoch", a_epoch, S5_SRC_ON_SITE);
+        } else {
+            (void)s5_field_set_unavailable(&cap, "digest_source_a", "/sync/hello 采集失败");
+        }
+        if (b_ok) {
+            (void)s5_field_set_on_site(&cap, "digest_source_b", b_hex);
+            (void)s5_field_set_u64(&cap, "digest_b_n_points", (uint64_t)b_n, S5_SRC_ON_SITE);
+        } else {
+            (void)s5_field_set_unavailable(&cap, "digest_source_b", "point/list+get 采集失败");
         }
     } else {
         printf("[S5] unknown mode: %s\n", mode);

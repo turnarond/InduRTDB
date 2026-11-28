@@ -48,7 +48,14 @@ typedef struct {
 typedef struct rtdbd_vsoa_adapter rtdbd_vsoa_adapter_t;
 
 /* 创建（内部创建 VSOA server 并注册 13 个镜像能力的 RPC 监听）。 */
+typedef enum {
+    RTDBD_VSOA_MODE_FULL = 0,      /* 全部 URL：PLC/admin 取证 + sync */
+    RTDBD_VSOA_MODE_SYNC_ONLY = 1  /* 仅 hello 与 sync 专有 URL：sync_peer 跨机 */
+} rtdbd_vsoa_mode_t;
+
 rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create(const rtdbd_vsoa_handler_t *handler);
+rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create_ex(const rtdbd_vsoa_handler_t *handler,
+                                                   rtdbd_vsoa_mode_t mode);
 
 /* 销毁（关闭 server 并释放）。 */
 void rtdbd_vsoa_adapter_destroy(rtdbd_vsoa_adapter_t *a);

@@ -245,10 +245,9 @@ TEST(VsoaAuth, SyncPeerSourceInTable)
     ASSERT_TRUE(admin.call("/indurtdb/v1/sync/peers/set", &set, sizeof(set), setr));
     ASSERT_EQ(setr.status, 0x80) << "admin 注入成员表应成功";
 
-    /* sync_peer 从 127.0.0.1 握手：来源命中成员表 → 期望 OK。
-     * 接线前 vsoa_hello 对 SYNC_PEER 仍返回 NOT_IMPLEMENTED（真实 RED）。 */
+    /* S2c：sync_peer 必须从 peer server（默认 18998）握手；admin server 只装 PLC/sync_admin token。 */
     VsoaCli peer;
-    ASSERT_TRUE(peer.connect(proc.port));
+    ASSERT_TRUE(peer.connect(18998u));
     RpcResult phr;
     ASSERT_TRUE(hello(peer, "tok-peer-1", "peer-node-1", phr));
     EXPECT_EQ(phr.status, 0x80)
@@ -263,7 +262,7 @@ TEST(VsoaAuth, SyncPeerSourceNotInTableDenied)
     /* 成员表为空时，sync_peer 从 127.0.0.1 握手应被拒（DENIED，非 OK）。
      * 锁定接线：证明 adapter 确实查了成员表，空表 → DENIED，而非恒 OK（防恒绿）。 */
     VsoaCli peer;
-    ASSERT_TRUE(peer.connect(proc.port));
+    ASSERT_TRUE(peer.connect(18998u)); /* S2c：peer server，测成员表而非 token 缺失 */
     rtdbd_vsoa_hello_req_t h;
     std::memset(&h, 0, sizeof(h));
     std::snprintf(h.token, sizeof(h.token), "tok-peer-1");
@@ -277,7 +276,7 @@ TEST(VsoaAuth, SyncPeerSourceNotInTableDenied)
 /* S2b：跨机 bind 后从真实非 loopback 地址真取 deny_non_loopback（P7 第 4 字段）。
  * server bind 192.168.30.210，client 连同一地址 → 源地址也是非 loopback →
  * PLC 角色 hello 必须被 authz 拒绝（0x82）；这是 unit 构造地址之外的端到端真取。 */
-TEST(VsoaAuth, S2bNonLoopbackPlcDenied)
+TEST(VsoaAuth, S2cAdminLoopbackPlcOk)
 {
     const char *bind_ip = "192.168.30.210";
     std::string sock = "/tmp/indurtdb_vsoa_s2b.sock";
@@ -313,11 +312,11 @@ TEST(VsoaAuth, S2bNonLoopbackPlcDenied)
     struct sockaddr_in a;
     std::memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET; a.sin_port = htons(port);
-    ASSERT_EQ(inet_pton(AF_INET, bind_ip, &a.sin_addr), 1);
+    ASSERT_EQ(inet_pton(AF_INET, "127.0.0.1", &a.sin_addr), 1); /* S2c：admin 恒 loopback */
     struct timespec ts{2, 0};
     char info[256] = {0};
     ASSERT_TRUE(vsoa_client_connect(c, (struct sockaddr *)&a, sizeof(a), &ts, nullptr, info, sizeof(info)))
-        << "client 连非 loopback bind 应成功";
+        << "client 连 admin loopback 应成功";
 
     rtdbd_vsoa_hello_req_t h;
     std::memset(&h, 0, sizeof(h));
@@ -336,8 +335,10 @@ TEST(VsoaAuth, S2bNonLoopbackPlcDenied)
         if (select(FD_SETSIZE, &rfds, nullptr, nullptr, &tv) > 0) vsoa_client_input_fds(c, &rfds);
     }
     EXPECT_TRUE(r.replied);
-    EXPECT_EQ(r.status, 0x80 + RTDBD_ST_DENIED)
-        << "S2b：非 loopback 源 PLC hello 必须 DENIED（deny_non_loopback 真取）";
+    /* S2c：--vsoa-bind 只作用于 peer server，admin server 恒 loopback；
+     * PLC 连 admin loopback 必须 OK（不再用非 loopback 源测拒绝）。 */
+    EXPECT_EQ(r.status, 0x80u)
+        << "S2c：PLC 连 admin loopback hello 必须 OK";
     vsoa_client_close(c);
     kill(pid, SIGTERM);
     int wst = 0; waitpid(pid, &wst, 0);

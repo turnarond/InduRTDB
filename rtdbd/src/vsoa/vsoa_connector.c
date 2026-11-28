@@ -68,7 +68,7 @@ bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len)
  * fd/input 由主循环统一 poll 驱动；重连不在此 TU 做（SDK 限制回调内不可重连，
  * 由主循环检测断连后调 rtdbd_connector_reconnect —— 本切片只暴露基础能力）。 */
 #define RTDBD_CONNECTOR_MAX_PEERS 8u
-#define RTDBD_CONNECTOR_DEF_PORT  18999u
+#define RTDBD_CONNECTOR_DEF_PORT  18998u /* S2c：peer server 端口（admin loopback 18999 不接 sync_peer） */
 
 struct rtdbd_connector {
     vsoa_client_t *clients[RTDBD_CONNECTOR_MAX_PEERS];
@@ -119,6 +119,54 @@ const rtdbd_peer_digest_t *rtdbd_connector_peer_state(rtdbd_connector_t *c, uint
 uint32_t rtdbd_connector_n(rtdbd_connector_t *c)
 {
     return c ? c->n : 0u;
+}
+
+/* ---- P10/P11：出站拉全量（client call /sync/snapshot/full） ---- */
+static rtdbd_connector_pull_apply_fn g_pull_apply_fn = NULL;
+static void *g_pull_apply_ctx = NULL;
+static uint32_t g_pull_ids[RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS];
+static indurtdb_point_t g_pull_pts[RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS];
+
+void rtdbd_connector_set_pull_apply(rtdbd_connector_pull_apply_fn fn, void *ctx)
+{
+    g_pull_apply_fn = fn; g_pull_apply_ctx = ctx;
+}
+
+static void connector_pull_full_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h, vsoa_payload_t *p)
+{
+    (void)c; (void)arg;
+    if (!h || h->status != 0x80u || !p || !p->param || !p->data) return;
+    const rtdbd_sync_snapshot_apply_hdr_t *hdr =
+        (const rtdbd_sync_snapshot_apply_hdr_t *)p->param;
+    if (p->param_len < sizeof(*hdr)) return;
+    uint32_t n = hdr->n_points;
+    if (n == 0u || n > RTDBD_SYNC_APPLY_MAX_POINTS ||
+        p->param_len != sizeof(*hdr) + (size_t)n * sizeof(uint32_t) ||
+        p->data_len != (size_t)n * sizeof(indurtdb_point_t)) return;
+    const uint32_t *ids = (const uint32_t *)(hdr + 1);
+    const indurtdb_point_t *pts = (const indurtdb_point_t *)p->data;
+    uint32_t out_n = 0u;
+    if (!rtdbd_connector_apply_absorb(hdr->epoch, hdr->node_id, hdr->total_pages,
+                                      hdr->page_index, ids, pts, n,
+                                      g_pull_ids, g_pull_pts, &out_n)) return;
+    if (out_n > 0u && g_pull_apply_fn)
+        g_pull_apply_fn(g_pull_apply_ctx, g_pull_ids, g_pull_pts, out_n, hdr->epoch);
+}
+
+bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t page_index)
+{
+    if (!c || peer_idx >= c->n || !c->clients[peer_idx]) return false;
+    rtdbd_sync_snapshot_req_t rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.page_index = page_index;
+    rq.page_size = RTDBD_SYNC_APPLY_MAX_POINTS; /* 63 点/页 */
+    vsoa_url_t url; memset(&url, 0, sizeof(url));
+    static char url_buf[] = "/sync/snapshot/full";
+    url.url = url_buf; url.url_len = strlen(url_buf);
+    vsoa_payload_t pl; memset(&pl, 0, sizeof(pl));
+    pl.data = (char *)&rq; pl.data_len = sizeof(rq);
+    return vsoa_client_call(c->clients[peer_idx], VSOA_CLIENT_RPC_METHOD_GET, &url, &pl,
+                            connector_pull_full_cb, NULL, NULL);
 }
 
 /* 通用 hello 异步回调：只在主循环 input_fds 中触发，记录 status。 */

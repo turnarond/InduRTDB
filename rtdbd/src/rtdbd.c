@@ -36,6 +36,7 @@
 #include "vsoa/vsoa_connector.h" /* S2b：peer connector fd 合并 */
 #include "cluster/rtdbd_select_source.h" /* P10/P11：选源 */
 #include "cluster/rtdbd_epoch.h" /* P10/P11：本机 epoch */
+#include "cluster/rtdbd_snapshot_apply.h" /* P10/P11：S5e apply */
 #include <arpa/inet.h>    /* S2b：--vsoa-bind 具体 IPv4 校验 */
 #include <sys/select.h>   /* FD_SETSIZE / fd_set：§8.3-3 单线程统一 poll 用 */
 #endif
@@ -93,10 +94,14 @@ static indurtdb_t* g_h = NULL;
 static const char* g_sync_node_id_global = NULL; /* P10/P11：sync_tick 用（OFF 构建 case 1009 也赋值） */
 #ifdef INDURTDB_ENABLE_VSOA
 static rtdbd_vsoa_adapter_t* g_vsoa = NULL;
+static rtdbd_vsoa_adapter_t* g_vsoa_peer = NULL; /* S2c：sync_peer 专用 server */
 static bool     g_vsoa_enabled = false;
 static uint16_t g_vsoa_port = 0;
 static const char* g_vsoa_port_file = NULL;
-static const char* g_vsoa_bind = NULL; /* S2b：跨机 bind 地址（NULL=loopback，拒 0.0.0.0） */
+static const char* g_vsoa_bind = NULL; /* S2c：仅 peer server 绑定地址（NULL=loopback，拒 0.0.0.0） */
+static uint16_t g_vsoa_peer_port = 18998u; /* S2c：peer server 端口 */
+static const char* g_vsoa_peer_port_file = NULL;
+static const char* g_vsoa_peer_token_file = NULL;
 static const char* g_peer_token = NULL;  /* S2b：connector sync_peer token（运行时传入，不入文档） */
 static const char* g_peer_service = NULL;
 static const char* g_pull_evidence_file = NULL; /* P10/P11：拉全量文件证据路径 */
@@ -120,7 +125,8 @@ static const char* g_vsoa_token_file = NULL;
  * （role = plc | sync_admin | sync_peer）；# 开头为注释。
  * 用文件而非命令行参数传 token，避免凭据出现在 ps/日志里（§8.3-4）。
  * 定长栈缓冲逐行解析，token 表 32 条上限由 adapter 保证，零动态分配。 */
-static int load_vsoa_token_file(const char* path, rtdbd_vsoa_adapter_t* a)
+/* S2c：want_role -1 = 全部；否则只装指定角色（peer server 只装 sync_peer）。 */
+static int load_vsoa_token_file_ex(const char* path, rtdbd_vsoa_adapter_t* a, int want_role)
 {
     FILE* f = fopen(path, "r");
     if (!f) return -1;
@@ -138,6 +144,7 @@ static int load_vsoa_token_file(const char* path, rtdbd_vsoa_adapter_t* a)
         else if (strcmp(role_s, "sync_admin") == 0) role = RTDBD_ROLE_SYNC_ADMIN;
         else if (strcmp(role_s, "sync_peer") == 0)  role = RTDBD_ROLE_SYNC_PEER;
         else { fclose(f); return -1; }
+        if (want_role >= 0 && (int)role != want_role) continue; /* S2c：按角色过滤 */
         if (rtdbd_vsoa_adapter_add_token(a, tok, (uint32_t)uid, (uint32_t)part,
                                          sid, role) != 0) {
             fclose(f); return -1;
@@ -2177,15 +2184,30 @@ static void uds_snapshot_restore(uint32_t slot, rtdbd_conn_t *c)
     }
 }
 
-/* P10/P11：同步 tick——合并主动/被动候选、选源，胜者非本机且 epoch 更高时写
- * 拉全量文件证据（实际分页拉取由 host fixture/现场经 /sync/snapshot/full 驱动，
- * 本切片不自动发起分页 call——不假装产品已自动拉全量）。 */
+/* P10/P11：拉全量收齐后的 S5e apply 回调（connector 不依赖 indurtdb 句柄）。 */
+#ifdef INDURTDB_ENABLE_VSOA
+static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
+                                const indurtdb_point_t *pts, uint32_t count, uint64_t epoch)
+{
+    (void)ctx;
+    uint32_t applied = 0u, failed = 0u;
+    if (g_h && rtdbd_snapshot_apply(g_h, ids, pts, count, epoch, &applied, &failed)) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                        "P10/P11 pull_full applied=%u failed=%u epoch=%llu",
+                        (unsigned)applied, (unsigned)failed, (unsigned long long)epoch);
+    }
+}
+#endif
+
+/* P10/P11：同步 tick——合并主动/被动候选、选源，胜者非本机且 epoch 更高时
+ * 主动分页拉取 /sync/snapshot/full（收齐后回调 S5e apply）。 */
 #ifdef INDURTDB_ENABLE_VSOA
 static void rtdbd_p10p11_sync_tick(void)
 {
     if (!g_connector || !g_vsoa) return;
     rtdbd_peer_digest_t passive[8] = {}, active[8] = {};
     uint32_t np = rtdbd_vsoa_adapter_peer_digests(g_vsoa, passive, 8u);
+    if (g_vsoa_peer) np += rtdbd_vsoa_adapter_peer_digests(g_vsoa_peer, passive + np, 8u - np);
     uint32_t na = 0u;
     for (uint32_t i = 0u; i < 8u && na < 8u; ++i) {
         const rtdbd_peer_digest_t *st = rtdbd_connector_peer_state(g_connector, i);
@@ -2205,7 +2227,15 @@ static void rtdbd_p10p11_sync_tick(void)
             !rtdbd_connector_peer_state(g_connector, i)->valid)
             (void)rtdbd_connector_send_sync_hello(g_connector, i);
     }
-    /* 文件证据：胜者存在即记录（实际 apply 由入站/fixture 驱动，不虚报 applied）。 */
+    /* 主动拉全量：找 winner 对应 peer，发 page 0（多页由回调内 apply_absorb 重组）。 */
+    for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
+        const rtdbd_peer_digest_t *st = rtdbd_connector_peer_state(g_connector, i);
+        if (st && st->valid && strcmp(st->node_id, res.winner_node_id) == 0) {
+            (void)rtdbd_connector_pull_full(g_connector, i, 0u);
+            break;
+        }
+    }
+    /* 文件证据：胜者存在即记录（applied 以实际回调为准，此处仅记源/epoch）。 */
     if (g_pull_evidence_file) {
         char js[512];
         if (rtdbd_pull_evidence_json(res.winner_node_id, res.winner_epoch, 0u,
@@ -2301,6 +2331,9 @@ int main(int argc, char** argv)
         {"vsoa-port-file", required_argument, 0, 1006},
         {"vsoa-token-file", required_argument, 0, 1007},
         {"vsoa-bind",      required_argument, 0, 1010},
+        {"vsoa-peer-port", required_argument, 0, 1014},
+        {"vsoa-peer-port-file", required_argument, 0, 1015},
+        {"vsoa-peer-token-file", required_argument, 0, 1016},
         {"peer-token",     required_argument, 0, 1011},
         {"peer-service",   required_argument, 0, 1012},
         {"pull-evidence-file", required_argument, 0, 1013},
@@ -2376,6 +2409,12 @@ int main(int argc, char** argv)
             }
             break;
         case 1011: g_peer_token = optarg; break;
+        case 1014:
+            { uint32_t vp = 0; if (parse_u32_cli(optarg, &vp) != 0 || vp > 65535u) return RTDBD_EXIT_ERROR;
+              g_vsoa_peer_port = (uint16_t)vp; g_vsoa_enabled = true; }
+            break;
+        case 1015: g_vsoa_peer_port_file = optarg; break;
+        case 1016: g_vsoa_peer_token_file = optarg; break;
         case 1012: g_peer_service = optarg; break;
         case 1013: g_pull_evidence_file = optarg; break;
         case 1010:
@@ -2754,23 +2793,29 @@ int main(int argc, char** argv)
                 fclose(pf);
                 rtdbd_connector_peer_t peers[8] = {};
                 uint32_t np = rtdbd_connector_parse_peers(peers_text, got, peers, 8u, g_vsoa_bind);
-                if (np > 0u) g_connector = rtdbd_connector_create(peers, np,
-                                                                   g_peer_token, g_peer_service);
+                if (np > 0u) {
+                    g_connector = rtdbd_connector_create(peers, np,
+                                                         g_peer_token, g_peer_service);
+                    if (g_connector) rtdbd_connector_set_pull_apply(rtdbd_pull_apply_cb, NULL);
+                }
             }
         }
+        /* S2c：admin server 恒 loopback、只装 PLC/sync_admin token；
+         * peer server 绑 --vsoa-bind 管理 IP、只装 sync_peer token。 */
         if (g_vsoa_token_file) {
-            int ntok = load_vsoa_token_file(g_vsoa_token_file, g_vsoa);
-            if (ntok < 0) {
-                fprintf(stderr, "rtdbd: failed to load VSOA token file: %s\n",
-                        g_vsoa_token_file);
+            int ntok = load_vsoa_token_file_ex(g_vsoa_token_file, g_vsoa, (int)RTDBD_ROLE_PLC);
+            int nadmin = load_vsoa_token_file_ex(g_vsoa_token_file, g_vsoa,
+                                                 (int)RTDBD_ROLE_SYNC_ADMIN);
+            if (ntok < 0 || nadmin < 0) {
+                fprintf(stderr, "rtdbd: failed to load admin VSOA token file\n");
                 return RTDBD_EXIT_ERROR;
             }
             irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                            "VSOA loaded %d pre-shared tokens", ntok);
+                            "VSOA admin loaded %d pre-shared tokens", ntok + nadmin);
         }
         uint16_t bound = 0;
-        if (!rtdbd_vsoa_adapter_start_bind(g_vsoa, g_vsoa_port, g_vsoa_bind, &bound)) {
-            fprintf(stderr, "rtdbd: failed to start VSOA server\n");
+        if (!rtdbd_vsoa_adapter_start_bind(g_vsoa, g_vsoa_port, NULL, &bound)) {
+            fprintf(stderr, "rtdbd: failed to start admin VSOA server\n");
             return RTDBD_EXIT_ERROR;
         }
         if (g_vsoa_port_file) {
@@ -2778,8 +2823,40 @@ int main(int argc, char** argv)
             if (pf) { fprintf(pf, "%u\n", (unsigned)bound); fclose(pf); }
         }
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                        "VSOA listening on %s:%u (dual-stack poll)",
-                        g_vsoa_bind ? g_vsoa_bind : "127.0.0.1", (unsigned)bound);
+                        "VSOA admin listening on 127.0.0.1:%u (dual-stack poll)", (unsigned)bound);
+
+        if (g_vsoa_enabled) {
+            g_vsoa_peer = rtdbd_vsoa_adapter_create_ex(&vh, RTDBD_VSOA_MODE_SYNC_ONLY);
+            if (!g_vsoa_peer) { fprintf(stderr, "rtdbd: failed to create peer VSOA adapter\n");
+                                return RTDBD_EXIT_ERROR; }
+            rtdbd_vsoa_adapter_set_cfg(g_vsoa_peer, &vcfg);
+            rtdbd_vsoa_adapter_set_handle(g_vsoa_peer, g_h);
+            rtdbd_vsoa_adapter_set_policy(g_vsoa_peer, &policy);
+            rtdbd_vsoa_adapter_set_conf(g_vsoa_peer, &conf);
+            rtdbd_vsoa_adapter_set_readonly_sources(g_vsoa_peer, &g_logbuf, g_max_points);
+            if (sync_node_id) rtdbd_vsoa_adapter_set_sync_node_id(g_vsoa_peer, sync_node_id);
+            const char* ptf = g_vsoa_peer_token_file ? g_vsoa_peer_token_file : g_vsoa_token_file;
+            if (ptf) {
+                int npeer = load_vsoa_token_file_ex(ptf, g_vsoa_peer, (int)RTDBD_ROLE_SYNC_PEER);
+                if (npeer < 0) { fprintf(stderr, "rtdbd: failed to load peer VSOA token file\n");
+                                 return RTDBD_EXIT_ERROR; }
+                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                                "VSOA peer loaded %d pre-shared tokens", npeer);
+            }
+            uint16_t pbound = 0;
+            if (!rtdbd_vsoa_adapter_start_bind(g_vsoa_peer, g_vsoa_peer_port,
+                                               g_vsoa_bind, &pbound)) {
+                fprintf(stderr, "rtdbd: failed to start peer VSOA server\n");
+                return RTDBD_EXIT_ERROR;
+            }
+            if (g_vsoa_peer_port_file) {
+                FILE* pf = fopen(g_vsoa_peer_port_file, "w");
+                if (pf) { fprintf(pf, "%u\n", (unsigned)pbound); fclose(pf); }
+            }
+            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                            "VSOA peer listening on %s:%u (sync_peer only)",
+                            g_vsoa_bind ? g_vsoa_bind : "127.0.0.1", (unsigned)pbound);
+        }
     }
 #endif
 
@@ -2825,24 +2902,20 @@ int main(int argc, char** argv)
 
         int uds_nfds = nfds;   /* UDS 段：[0, uds_nfds)；VSOA 段：[uds_nfds, nfds) */
 #ifdef INDURTDB_ENABLE_VSOA
-        fd_set conn_rfds; /* S2b：connector client fd 独立集合，不与 server input 混用 */
+        fd_set conn_rfds; /* S2c：三组独立——connector client / admin server / peer server */
         FD_ZERO(&conn_rfds);
-        if (g_vsoa) {
-            fd_set vsoa_rfds;
-            FD_ZERO(&vsoa_rfds);
-            (void)rtdbd_vsoa_adapter_fds(g_vsoa, &vsoa_rfds);
-            /* S2b：peer connector client fd 并入 VSOA 段（UDS 段索引不变）。 */
-            if (g_connector) (void)rtdbd_connector_fds(g_connector, &conn_rfds);
-            for (int fd = 0; fd < FD_SETSIZE; ++fd) {
-                if (FD_ISSET(fd, &conn_rfds)) FD_SET(fd, &vsoa_rfds);
-            }
-            for (int fd = 0; fd < FD_SETSIZE && nfds < fds_cap; ++fd) {
-                if (!FD_ISSET(fd, &vsoa_rfds)) continue;
-                fds[nfds].fd      = fd;
-                fds[nfds].events  = POLLIN;
-                fds[nfds].revents = 0;
-                ++nfds;
-            }
+        fd_set peer_rfds;
+        FD_ZERO(&peer_rfds);
+        fd_set admin_rfds;
+        FD_ZERO(&admin_rfds);
+        if (g_vsoa) (void)rtdbd_vsoa_adapter_fds(g_vsoa, &admin_rfds);
+        if (g_vsoa_peer) (void)rtdbd_vsoa_adapter_fds(g_vsoa_peer, &peer_rfds);
+        if (g_connector) (void)rtdbd_connector_fds(g_connector, &conn_rfds);
+        for (int fd = 0; fd < FD_SETSIZE && nfds < fds_cap; ++fd) {
+            if (!FD_ISSET(fd, &admin_rfds) && !FD_ISSET(fd, &peer_rfds) &&
+                !FD_ISSET(fd, &conn_rfds)) continue;
+            fds[nfds].fd = fd; fds[nfds].events = POLLIN; fds[nfds].revents = 0;
+            ++nfds;
         }
 #endif
         int ready = poll(fds, (nfds_t)nfds, 500);
@@ -2957,16 +3030,18 @@ int main(int argc, char** argv)
          * vsoa_server_input_fds()。回调内不得 reconnect/close（改走延迟队列，
          * 由紧随其后的 drain_deferred_actions() 在循环尾统一执行）。 */
         if (g_vsoa) {
-            fd_set vsoa_ready;
-            FD_ZERO(&vsoa_ready);
-            fd_set conn_ready;
-            FD_ZERO(&conn_ready);
+            fd_set admin_ready, peer_ready, conn_ready;
+            FD_ZERO(&admin_ready); FD_ZERO(&peer_ready); FD_ZERO(&conn_ready);
             for (int i = uds_nfds; i < nfds; ++i) {
                 if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-                if (FD_ISSET(fds[i].fd, &conn_rfds)) FD_SET(fds[i].fd, &conn_ready);
-                else FD_SET(fds[i].fd, &vsoa_ready);
+                int fd = fds[i].fd;
+                /* S2c：按 owner 三分流，禁止合并 ready set 传多者 */
+                if (FD_ISSET(fd, &conn_rfds)) FD_SET(fd, &conn_ready);
+                else if (FD_ISSET(fd, &peer_rfds)) FD_SET(fd, &peer_ready);
+                else if (FD_ISSET(fd, &admin_rfds)) FD_SET(fd, &admin_ready);
             }
-            rtdbd_vsoa_adapter_input(g_vsoa, &vsoa_ready);
+            if (g_vsoa) rtdbd_vsoa_adapter_input(g_vsoa, &admin_ready);
+            if (g_vsoa_peer) rtdbd_vsoa_adapter_input(g_vsoa_peer, &peer_ready);
             if (g_connector) rtdbd_connector_input(g_connector, &conn_ready);
         }
 #endif
@@ -2974,6 +3049,7 @@ int main(int argc, char** argv)
 #ifdef INDURTDB_ENABLE_VSOA
         /* S2：WAIT 延迟表 pump——回调内只登记、此处非阻塞回写（终验 P0-1）。 */
         if (g_vsoa) rtdbd_vsoa_adapter_wait_pump(g_vsoa);
+        if (g_vsoa_peer) rtdbd_vsoa_adapter_wait_pump(g_vsoa_peer); /* S2c：双 adapter 均 pump */
         rtdbd_p10p11_sync_tick(); /* P10/P11：选源 + 拉全量文件证据（非阻塞） */
 #endif
     }
@@ -2982,8 +3058,10 @@ int main(int argc, char** argv)
 #ifdef INDURTDB_ENABLE_VSOA
     if (g_connector) { rtdbd_connector_destroy(g_connector); g_connector = NULL; }
 #endif
+    if (g_vsoa_peer) { rtdbd_vsoa_adapter_destroy(g_vsoa_peer); g_vsoa_peer = NULL; }
     if (g_vsoa) { rtdbd_vsoa_adapter_destroy(g_vsoa); g_vsoa = NULL; }
     if (g_vsoa_port_file) unlink(g_vsoa_port_file);
+    if (g_vsoa_peer_port_file) unlink(g_vsoa_peer_port_file);
 #endif
     free(fds);
 
