@@ -2,7 +2,7 @@
   "schema": 1,
   "feature": "v3.12-集群同步与VSOA双栈前端",
   "status": "pending",
-  "note": "B 段实现/现场验收数字落库。7 项均为 pending，须 rtdbd 实现、6 节点编排与现场取证后逐项填 fields 并由独立复验置 measured；字段与 ctest 映射见 13 号 §11。2026-11-11 核实：fixture 列登记的 7 个 test_vsoa_*.cpp 均未创建（属实现期拟建路径，非既存文件），7 个 ctest_case 中仅 IR3_DeferredQueue、IR4_PeersRuntime 真实注册。当前空表是诚实留白，不得视为已完成、不得手填数字置 measured；处置依据与前置条件见 v3.12-M3-IR证据.md §14。 2026-11-25 S5b：4板现场取证，P7/P8 部分字段已填 on-site 真值但字段不全，status 保持 pending；.226/.227 离线未取；P10/P11 保持 pending；不置 measured、不放行。 2026-11-26 契约变更：新增顶层 unavailable_exempt（P7/P8 永久不可得字段白名单，13号裁决依据+reason/evidence），由 check_release_conditions.py 机器判据校验；schema 保持 1 向后兼容；status 仍 pending、不自动置 measured。 2026-11-27 S2b：跨机 bind 后 P7 deny_non_loopback 由非 loopback 源真取，撤销该条 unavailable_exempt（P8 join_triggers_full 保留）。",
+  "note": "B 段实现/现场验收数字落库。7 项均为 pending，须 rtdbd 实现、6 节点编排与现场取证后逐项填 fields 并由独立复验置 measured；字段与 ctest 映射见 13 号 §11。2026-11-11 核实：fixture 列登记的 7 个 test_vsoa_*.cpp 均未创建（属实现期拟建路径，非既存文件），7 个 ctest_case 中仅 IR3_DeferredQueue、IR4_PeersRuntime 真实注册。当前空表是诚实留白，不得视为已完成、不得手填数字置 measured；处置依据与前置条件见 v3.12-M3-IR证据.md §14。 2026-11-25 S5b：4板现场取证，P7/P8 部分字段已填 on-site 真值但字段不全，status 保持 pending；.226/.227 离线未取；P10/P11 保持 pending；不置 measured、不放行。 2026-11-26 契约变更：新增顶层 unavailable_exempt（P7/P8 永久不可得字段白名单，13号裁决依据+reason/evidence），由 check_release_conditions.py 机器判据校验；schema 保持 1 向后兼容；status 仍 pending、不自动置 measured。 2026-11-27 S2b：跨机 bind 后 P7 deny_non_loopback 由非 loopback 源真取，撤销该条 unavailable_exempt（P8 join_triggers_full 保留）。 2026-11-27 S2b：P7 deny_non_loopback=130 由非 loopback 源 e2e 真取（192.168.30.210 bind + client 同源），P7 4/4 字段齐；status 仍 pending（全项判据另议）。",
   "items": [
     {
       "id": "P3",
@@ -32,9 +32,10 @@
       "fields": {
         "deny_bad_token": 130,
         "admin_set_peers_ok": 128,
-        "deny_peer_write": 130
+        "deny_peer_write": 130,
+        "deny_non_loopback": 130
       },
-      "evidence": "docs/08-验证记录/v3.12-S5d-核验报告.md",
+      "evidence": "docs/08-验证记录/v3.12-S2b-核验报告.md",
       "verified_by": "docs/08-验证记录/v3.12-现场取证签名链.md",
       "verified_at": "2026-11-26"
     },

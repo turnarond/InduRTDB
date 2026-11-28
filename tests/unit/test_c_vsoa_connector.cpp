@@ -61,3 +61,32 @@ TEST(S2b, ApplyReassemblyBounded)
     h.n_points = RTDBD_SYNC_APPLY_MAX_POINTS + 1u;
     EXPECT_FALSE(rtdbd_connector_apply_page_valid(&h, sizeof(h)));
 }
+
+TEST(S2b, ApplyAbsorbMultiPageCollectsThenReleases)
+{
+    uint32_t ids[2] = {1u, 2u};
+    indurtdb_point_t pts[2] = {};
+    uint32_t out_ids[4] = {}, out_n = 99u;
+    indurtdb_point_t out_pts[4] = {};
+    // 第 1 页（2 页中的第 0 页）：正常吸收但未收齐 → true + out_n==0。
+    EXPECT_TRUE(rtdbd_connector_apply_absorb(42u, "node-b", 2u, 0u, ids, pts, 2u,
+                                              out_ids, out_pts, &out_n));
+    EXPECT_EQ(out_n, 0u);
+    // 重复页：false（错误）。
+    EXPECT_FALSE(rtdbd_connector_apply_absorb(42u, "node-b", 2u, 0u, ids, pts, 2u,
+                                               out_ids, out_pts, &out_n));
+    // 第 2 页：收齐 → true + out_n==4，随后相同 (epoch,node) 重新开组。
+    EXPECT_TRUE(rtdbd_connector_apply_absorb(42u, "node-b", 2u, 1u, ids, pts, 2u,
+                                              out_ids, out_pts, &out_n));
+    EXPECT_EQ(out_n, 4u);
+}
+
+TEST(S2b, ApplyAbsorbRejectsOverBound)
+{
+    uint32_t ids[1] = {1u};
+    indurtdb_point_t pts[1] = {};
+    uint32_t out_ids[1] = {}, out_n = 0u;
+    indurtdb_point_t out_pts[1] = {};
+    EXPECT_FALSE(rtdbd_connector_apply_absorb(1u, "n", 9u, 0u, ids, pts, 1u,
+                                               out_ids, out_pts, &out_n)); // >8 页
+}

@@ -799,14 +799,25 @@ static void vsoa_sync_apply_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *serve
     const uint32_t *ids = (const uint32_t *)(h + 1);
     const indurtdb_point_t *pts = (const indurtdb_point_t *)payload->data;
     uint32_t applied = 0u, failed = 0u;
-    /* 单页（total_pages==1）直接 apply；多页重组留后续切片（本切片边界：
-     * 8192B 页 + 有界TTL 判据已落，跨页状态机不在本切片）——不假装已收齐多页。 */
-    if (h->total_pages != 1u) {
+    /* S2b：多页有界重组（8 组 × 8 页 × 63 点、TTL 5s、重复页拒）；
+     * 收齐全部页才 apply；单页走同一路径（total_pages=1 立即收齐）。 */
+    static uint32_t all_ids[RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS];
+    static indurtdb_point_t all_pts[RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS];
+    uint32_t all_n = 0u;
+    bool absorbed = rtdbd_connector_apply_absorb(h->epoch, h->node_id,
+        h->total_pages, h->page_index, ids, pts, h->n_points,
+        all_ids, all_pts, &all_n);
+    if (!absorbed) {
         (void)vsoa_server_cli_reply(server, id,
-            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_NOT_IMPLEMENTED), seq, tun, &out);
+            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_BAD_REQUEST), seq, tun, &out);
         return;
     }
-    bool ok = a->handle && rtdbd_snapshot_apply(a->handle, ids, pts, h->n_points,
+    if (all_n == 0u) { /* 尚未收齐，非错误：回 OK 等待后续页 */
+        (void)vsoa_server_cli_reply(server, id,
+            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
+        return;
+    }
+    bool ok = a->handle && rtdbd_snapshot_apply(a->handle, all_ids, all_pts, all_n,
                                                  h->epoch, &applied, &failed);
     (void)vsoa_server_cli_reply(server, id,
         (uint8_t)rtdbd_st_to_vsoa_status(ok ? RTDBD_ST_OK : RTDBD_ST_INTERNAL), seq, tun, &out);

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "vsoa/vsoa_sync_protocol.h"
 
@@ -61,6 +62,8 @@ bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len)
 }
 
 #ifdef INDURTDB_ENABLE_VSOA
+#include "vsoa/vsoa_adapter.h" /* rtdbd_vsoa_hello_req_t（POD，无循环依赖） */
+
 /* 产品侧 connector（仅 VSOA 构建）：每 peer 一个 client，同步 connect；
  * fd/input 由主循环统一 poll 驱动；重连不在此 TU 做（SDK 限制回调内不可重连，
  * 由主循环检测断连后调 rtdbd_connector_reconnect —— 本切片只暴露基础能力）。 */
@@ -69,13 +72,49 @@ bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len)
 
 struct rtdbd_connector {
     vsoa_client_t *clients[RTDBD_CONNECTOR_MAX_PEERS];
+    uint8_t        hello_ok[RTDBD_CONNECTOR_MAX_PEERS]; /* 通用 hello 结果（0/1） */
     uint32_t n;
 };
+
+/* 通用 hello 异步回调：只在主循环 input_fds 中触发，记录 status。 */
+static void connector_hello_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h, vsoa_payload_t *p)
+{
+    (void)c;
+    uint8_t *ok = (uint8_t *)arg;
+    *ok = (h && h->status == 0x80u) ? 1u : 0u;
+    (void)p;
+}
+
+/* 发送通用 hello（token/service_id 由 --vsoa-token-file 中 sync_peer 条目提供）。 */
+static bool connector_send_hello(rtdbd_connector_t *c, uint32_t idx,
+                                 const char *token, const char *service_id)
+{
+    rtdbd_vsoa_hello_req_t hr;
+    memset(&hr, 0, sizeof(hr));
+    if (!token || !service_id) return false;
+    size_t n1 = strlen(token), n2 = strlen(service_id);
+    if (n1 >= sizeof(hr.token)) n1 = sizeof(hr.token) - 1u;
+    if (n2 >= sizeof(hr.service_id)) n2 = sizeof(hr.service_id) - 1u;
+    memcpy(hr.token, token, n1);
+    memcpy(hr.service_id, service_id, n2);
+    vsoa_url_t url;
+    memset(&url, 0, sizeof(url));
+    url.url = "/indurtdb/v1/hello"; url.url_len = strlen(url.url);
+    vsoa_payload_t payload;
+    memset(&payload, 0, sizeof(payload));
+    payload.data = (char *)&hr; payload.data_len = sizeof(hr); /* 服务端从 data 读 hello POD */
+    return vsoa_client_call(c->clients[idx], 0, &url, &payload,
+                            connector_hello_cb, &c->hello_ok[idx], NULL);
+}
+
+bool rtdbd_connector_hello_ok(rtdbd_connector_t *c, uint32_t idx)
+{
+    return c && idx < c->n && c->hello_ok[idx] == 1u;
+}
 
 rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, uint32_t n,
                                            const char *token, const char *service_id)
 {
-    (void)token; (void)service_id; /* hello RPC 由后续切片接线；本切片建立连接与 fd 合并 */
     if (!peers || n == 0u || n > RTDBD_CONNECTOR_MAX_PEERS) return NULL;
     rtdbd_connector_t *c = (rtdbd_connector_t *)calloc(1u, sizeof(*c));
     if (!c) return NULL;
@@ -89,6 +128,8 @@ rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, u
         if (!c->clients[i]) { rtdbd_connector_destroy(c); return NULL; }
         if (!vsoa_client_connect(c->clients[i], (const struct sockaddr *)&addr, sizeof(addr),
                                  NULL, NULL, NULL, 0u)) { rtdbd_connector_destroy(c); return NULL; }
+        /* S2b：主动发通用 hello（同步 token 鉴权；失败不致命，主循环可重试）。 */
+        (void)connector_send_hello(c, i, token, service_id);
         ++c->n;
     }
     return c;
@@ -120,4 +161,71 @@ void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds)
         if (c->clients[i]) (void)vsoa_client_input_fds(c->clients[i], rfds);
     }
 }
+
 #endif /* INDURTDB_ENABLE_VSOA */
+
+/* ---- 入站多页重组（8 组 × 8 页 × 63 点，TTL 5s，单线程） ---- */
+#define RTDBD_APPLY_MAX_TOTAL (RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS)
+typedef struct {
+    bool     in_use;
+    uint64_t epoch;
+    char     node_id[32];
+    uint32_t total_pages;
+    uint32_t got_mask;        /* 已收页位图（≤8 页） */
+    uint32_t count;
+    uint32_t ids[RTDBD_APPLY_MAX_TOTAL];
+    indurtdb_point_t pts[RTDBD_APPLY_MAX_TOTAL];
+    time_t   last_ns;         /* 简化：秒；TTL 5s */
+} apply_slot_t;
+
+static apply_slot_t g_apply_slots[8];
+
+bool rtdbd_connector_apply_absorb(uint64_t epoch, const char *node_id,
+                                  uint32_t total_pages, uint32_t page_index,
+                                  const uint32_t *ids, const indurtdb_point_t *pts,
+                                  uint32_t n_points,
+                                  uint32_t *out_ids, indurtdb_point_t *out_pts,
+                                  uint32_t *out_count)
+{
+    if (!node_id || !ids || !pts || !out_ids || !out_pts || !out_count) return false;
+    *out_count = 0u;
+    if (total_pages == 0u || total_pages > RTDBD_SYNC_APPLY_MAX_PAGES ||
+        page_index >= total_pages || n_points == 0u ||
+        n_points > RTDBD_SYNC_APPLY_MAX_POINTS) return false;
+    time_t now = time(NULL);
+    apply_slot_t *slot = NULL;
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        apply_slot_t *s = &g_apply_slots[i];
+        if (!s->in_use) continue;
+        if (now - s->last_ns > (time_t)(RTDBD_SYNC_APPLY_TTL_MS / 1000u)) {
+            memset(s, 0, sizeof(*s)); /* TTL 到期回收 */
+            continue;
+        }
+        if (s->epoch == epoch && s->total_pages == total_pages &&
+            strcmp(s->node_id, node_id) == 0) { slot = s; break; }
+    }
+    if (!slot) {
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            if (!g_apply_slots[i].in_use) { slot = &g_apply_slots[i]; break; }
+        }
+        if (!slot) return false; /* 8 组占满 */
+        memset(slot, 0, sizeof(*slot));
+        slot->in_use = true; slot->epoch = epoch; slot->total_pages = total_pages;
+        memcpy(slot->node_id, node_id, sizeof(slot->node_id) - 1u);
+    }
+    uint32_t bit = 1u << page_index;
+    if (slot->got_mask & bit) return false; /* 重复页拒绝 */
+    if (slot->count + n_points > RTDBD_APPLY_MAX_TOTAL) return false;
+    slot->got_mask |= bit;
+    slot->last_ns = now;
+    memcpy(&slot->ids[slot->count], ids, (size_t)n_points * sizeof(uint32_t));
+    memcpy(&slot->pts[slot->count], pts, (size_t)n_points * sizeof(indurtdb_point_t));
+    slot->count += n_points;
+    uint32_t all = (1u << total_pages) - 1u;
+    if (slot->got_mask != all) return true; /* 尚未收齐——非错误，out_count 保持 0 */
+    memcpy(out_ids, slot->ids, (size_t)slot->count * sizeof(uint32_t));
+    memcpy(out_pts, slot->pts, (size_t)slot->count * sizeof(indurtdb_point_t));
+    *out_count = slot->count;
+    memset(slot, 0, sizeof(*slot)); /* 收齐后释放 */
+    return true;
+}

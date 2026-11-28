@@ -21,6 +21,7 @@
 #include "vsoa/vsoa_adapter.h"
 
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -271,4 +272,74 @@ TEST(VsoaAuth, SyncPeerSourceNotInTableDenied)
     ASSERT_TRUE(peer.call("/indurtdb/v1/hello", &h, sizeof(h), phr));
     EXPECT_EQ(phr.status, 0x80 + RTDBD_ST_DENIED)
         << "§8.3-4：sync_peer 来源不在成员表应拒绝（DENIED=2 → 0x82；锁定接线，防恒绿）";
+}
+
+/* S2b：跨机 bind 后从真实非 loopback 地址真取 deny_non_loopback（P7 第 4 字段）。
+ * server bind 192.168.30.210，client 连同一地址 → 源地址也是非 loopback →
+ * PLC 角色 hello 必须被 authz 拒绝（0x82）；这是 unit 构造地址之外的端到端真取。 */
+TEST(VsoaAuth, S2bNonLoopbackPlcDenied)
+{
+    const char *bind_ip = "192.168.30.210";
+    std::string sock = "/tmp/indurtdb_vsoa_s2b.sock";
+    std::string pf = "/tmp/indurtdb_vsoa_s2b.port";
+    ::unlink(sock.c_str()); ::unlink(pf.c_str());
+    auto policy = tmp_file("vsoa_s2b_policy.txt",
+                           std::to_string((unsigned)getuid()) + ":*:0:999\n");
+    auto config = tmp_file("vsoa_s2b_cfg.yaml", "points: []\n");
+    auto tokens = tmp_file("vsoa_s2b_tokens.txt",
+                           "tok-plc-1 0 0 plc-line-1 plc\n"
+                           "tok-peer-1 0 0 peer-node-1 sync_peer\n");
+    pid_t pid = fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        execl(RTDBD_BIN, "rtdbd", "--socket", sock.c_str(),
+              "--instance", "vsoa_s2b_test", "--policy", policy.c_str(),
+              "--config", config.c_str(), "--max-points", "64", "--max-subs", "4",
+              "--vsoa-port", "0", "--vsoa-port-file", pf.c_str(),
+              "--vsoa-token-file", tokens.c_str(),
+              "--vsoa-bind", bind_ip, (char *)nullptr);
+        _exit(127);
+    }
+    uint16_t port = 0;
+    for (int i = 0; i < 300 && port == 0; ++i) {
+        FILE *f = std::fopen(pf.c_str(), "r");
+        if (f) { unsigned v = 0; if (std::fscanf(f, "%u", &v) == 1) port = (uint16_t)v; std::fclose(f); }
+        if (port == 0) usleep(10000);
+    }
+    ASSERT_NE(port, 0u) << "rtdbd --vsoa-bind 未启动";
+
+    vsoa_client_t *c = vsoa_client_create(nullptr, nullptr);
+    ASSERT_NE(c, nullptr);
+    struct sockaddr_in a;
+    std::memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET; a.sin_port = htons(port);
+    ASSERT_EQ(inet_pton(AF_INET, bind_ip, &a.sin_addr), 1);
+    struct timespec ts{2, 0};
+    char info[256] = {0};
+    ASSERT_TRUE(vsoa_client_connect(c, (struct sockaddr *)&a, sizeof(a), &ts, nullptr, info, sizeof(info)))
+        << "client 连非 loopback bind 应成功";
+
+    rtdbd_vsoa_hello_req_t h;
+    std::memset(&h, 0, sizeof(h));
+    std::snprintf(h.token, sizeof(h.token), "tok-plc-1");
+    std::snprintf(h.service_id, sizeof(h.service_id), "plc-line-1");
+    vsoa_url_t u; std::memset(&u, 0, sizeof(u));
+    static char hello_url[] = "/indurtdb/v1/hello";
+    u.url = hello_url; u.url_len = std::strlen(hello_url);
+    vsoa_payload_t pl; std::memset(&pl, 0, sizeof(pl));
+    pl.data = (char *)&h; pl.data_len = sizeof(h);
+    RpcResult r;
+    ASSERT_TRUE(vsoa_client_call(c, VSOA_CLIENT_RPC_METHOD_GET, &u, &pl, on_rpc, &r, &ts));
+    for (int e = 0; e < 2000 && !r.replied; e += 10) {
+        fd_set rfds; FD_ZERO(&rfds); (void)vsoa_client_fds(c, &rfds);
+        struct timeval tv{0, 10000};
+        if (select(FD_SETSIZE, &rfds, nullptr, nullptr, &tv) > 0) vsoa_client_input_fds(c, &rfds);
+    }
+    EXPECT_TRUE(r.replied);
+    EXPECT_EQ(r.status, 0x80 + RTDBD_ST_DENIED)
+        << "S2b：非 loopback 源 PLC hello 必须 DENIED（deny_non_loopback 真取）";
+    vsoa_client_close(c);
+    kill(pid, SIGTERM);
+    int wst = 0; waitpid(pid, &wst, 0);
+    ::unlink(sock.c_str()); ::unlink(pf.c_str());
 }

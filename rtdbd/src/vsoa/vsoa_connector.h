@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "indurtdb/indurtdb.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,9 +44,22 @@ typedef struct rtdbd_connector rtdbd_connector_t;
 rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, uint32_t n,
                                            const char *token, const char *service_id);
 void rtdbd_connector_destroy(rtdbd_connector_t *c);
+/** 第 idx 个 peer 的通用 hello 是否已成功（0x80）。 */
+bool rtdbd_connector_hello_ok(rtdbd_connector_t *c, uint32_t idx);
 int  rtdbd_connector_fds(rtdbd_connector_t *c, fd_set *rfds); /* 返回并入 fd 数 */
 void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds);
+
 #endif
+
+/** 入站多页重组：单线程（adapter 回调线程）调用，无需锁。
+ * 返回 true 表示本页正常吸收：out_count>0 为收齐完整点集、out_count==0 为尚未收齐
+ * （调用方回 OK 等后续页）；重复/超期/超界/无槽位返回 false（错误，调用方回 BAD_REQUEST）。 */
+bool rtdbd_connector_apply_absorb(uint64_t epoch, const char *node_id,
+                                  uint32_t total_pages, uint32_t page_index,
+                                  const uint32_t *ids, const indurtdb_point_t *pts,
+                                  uint32_t n_points,
+                                  uint32_t *out_ids, indurtdb_point_t *out_pts,
+                                  uint32_t *out_count);
 
 #ifdef __cplusplus
 }

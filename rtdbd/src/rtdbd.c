@@ -94,6 +94,8 @@ static bool     g_vsoa_enabled = false;
 static uint16_t g_vsoa_port = 0;
 static const char* g_vsoa_port_file = NULL;
 static const char* g_vsoa_bind = NULL; /* S2b：跨机 bind 地址（NULL=loopback，拒 0.0.0.0） */
+static const char* g_peer_token = NULL;  /* S2b：connector sync_peer token（运行时传入，不入文档） */
+static const char* g_peer_service = NULL;
 #ifdef INDURTDB_ENABLE_VSOA
 static rtdbd_connector_t* g_connector = NULL; /* S2b：peer connector（主循环 fd 合并） */
 #endif
@@ -2255,6 +2257,8 @@ int main(int argc, char** argv)
         {"vsoa-port-file", required_argument, 0, 1006},
         {"vsoa-token-file", required_argument, 0, 1007},
         {"vsoa-bind",      required_argument, 0, 1010},
+        {"peer-token",     required_argument, 0, 1011},
+        {"peer-service",   required_argument, 0, 1012},
 #endif
         {"help",       no_argument,       0, 'h'},
         {0, 0, 0, 0}
@@ -2326,6 +2330,8 @@ int main(int argc, char** argv)
                 g_vsoa_enabled = true;
             }
             break;
+        case 1011: g_peer_token = optarg; break;
+        case 1012: g_peer_service = optarg; break;
         case 1010:
             {
                 struct in_addr a;
@@ -2701,7 +2707,8 @@ int main(int argc, char** argv)
                 fclose(pf);
                 rtdbd_connector_peer_t peers[8] = {};
                 uint32_t np = rtdbd_connector_parse_peers(peers_text, got, peers, 8u, g_vsoa_bind);
-                if (np > 0u) g_connector = rtdbd_connector_create(peers, np, NULL, NULL);
+                if (np > 0u) g_connector = rtdbd_connector_create(peers, np,
+                                                                   g_peer_token, g_peer_service);
             }
         }
         if (g_vsoa_token_file) {
