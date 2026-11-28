@@ -169,6 +169,7 @@ endif()
 if(TARGET test_c_dispatch)
     target_sources(test_c_dispatch PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/src/dispatch/rtdbd_dispatch.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c

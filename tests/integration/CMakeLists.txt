@@ -400,6 +400,7 @@ if(INDURTDB_ENABLE_VSOA)
             ${PROJECT_SOURCE_DIR}/rtdbd/src/agent/rtdbd_device_agent.c
             ${PROJECT_SOURCE_DIR}/rtdbd/src/agent/rtdbd_agent_rbe.c
             ${PROJECT_SOURCE_DIR}/rtdbd/src/dispatch/rtdbd_dispatch.c
+            ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
             ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
             ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
             ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
@@ -630,6 +631,7 @@ add_test(NAME test_hB_audit COMMAND test_hB_audit)
 
 add_executable(test_hB_health test_hB_health.cpp
     ${PROJECT_SOURCE_DIR}/rtdbd/src/dispatch/rtdbd_dispatch.c
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
@@ -644,6 +646,7 @@ add_test(NAME test_hB_health COMMAND test_hB_health)
 # ---- h-C 前置：4 只读 URL 共享纯函数（纯逻辑，默认构建可跑）----
 add_executable(test_hC_readonly test_hC_readonly.cpp
     ${PROJECT_SOURCE_DIR}/rtdbd/src/dispatch/rtdbd_dispatch.c
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c

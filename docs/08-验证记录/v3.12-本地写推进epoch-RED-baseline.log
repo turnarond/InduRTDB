@@ -1,0 +1,15 @@
+=== RED: 成功写未推进 epoch（当前 dispatch 无 next 挂点）===
+命令: ./build-hc/tests/unit/test_c_dispatch --gtest_filter='*SuccessfulWriteAdvancesEpoch*'
+    Which is: 2
+
+[  FAILED  ] Dispatch.SuccessfulWriteAdvancesEpochFailedDoesNot (0 ms)
+[----------] 1 test from Dispatch (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 0 tests.
+[  FAILED  ] 1 test, listed below:
+[  FAILED  ] Dispatch.SuccessfulWriteAdvancesEpochFailedDoesNot
+
+ 1 FAILED TEST
+RED 语义: epoch 期望 1/2 实测 0 → 需 dispatch 成功出口挂 next()

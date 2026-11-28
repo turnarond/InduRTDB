@@ -8,6 +8,7 @@
 #include "rtdbd_dispatch.h"
 
 #include "stats.h" /* g_stats（进程内共享统计，非传输） */
+#include "cluster/rtdbd_epoch.h" /* 本地写推进 epoch（成功出口唯一挂点） */
 
 #include <string.h>
 
@@ -134,6 +135,9 @@ uint16_t rtdbd_dispatch_write(indurtdb_t *h, const irt_policy_t *policy,
     }
 
     g_stats.n_writes++;
+    /* 本地写推进 epoch（F3b 收敛）：仅成功出口推进；同步 apply 直调库不经此、
+     * config 加载直写 shm 不经此——两者不污染本机 epoch。进程级单调、不落盘。 */
+    (void)rtdbd_epoch_next();
     /* 审计与变更通知由前端负责（传输特有副作用），见 dispatch.h 的拆分表。 */
     return RTDBD_ST_OK;
 }

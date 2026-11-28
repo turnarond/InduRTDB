@@ -62,6 +62,8 @@
 
 > **2026-11-28 生产发布 S2c 双 VSOA 端口补登记**：[`v3.12-S2c-双VSOA端口`](./02-需求文档/changes/v3.12-S2c-双VSOA端口.md)。现场暴露单端口互斥（PLC 仅 loopback vs sync_peer 跨机 bind）→ 用户裁决双端口。两轮评审（首轮 3 P0：P10 源 A 被 sync_gate 拒 / sync_peer token 无注入载体 / S2b 测试必失效 → v2 全修 → 终验通过）。实施：adapter FULL/SYNC_ONLY + admin loopback:18999（PLC/sync_admin token）+ peer 管理IP:18998（sync_peer token）+ fd 三级分流 + WAIT 双 pump + connector 18998 + p10 源 A 改 sync_peer client；integration `test_vsoa_auth` 7/7 PASS（双 server 实测）、OFF 77/77、ON 86/86、门禁 ALL GREEN、117 绿、AArch64 ELF 零警告、发布门仍 FAIL 7。**现场 6 板双端口部署/p10 双源取证/F3b 物理注入另授权**，P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/p10p11-field-truth` 分支、未合入。
 
+> **2026-11-28 生产发布本地写推进 epoch 补登记**：[`v3.12-本地写推进epoch`](./02-需求文档/changes/v3.12-本地写推进epoch.md)。F3b 30s 现场取证实锤 6 板 epoch 全 0、本地写不推进 → 不收敛；本切片在 dispatch 成功唯一出口挂 `rtdbd_epoch_next()`（VSOA/UDS 覆盖、失败写不推进、apply/config 不污染）+ 4 target 补链 + unit 写前后 epoch 断言；两轮评审（首轮无 P0、1 P1 补链漏 hc_agent + 5 P2 全修 → 终验通过）；RED 归档、GREEN 全绿、门禁 ALL GREEN、117 绿、OFF 77/77、ON 86/86、AArch64 ELF 零警告、发布门仍 FAIL 7。**F3b 现场复测另授权**，P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/epoch-on-write` 分支、未合入。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`

@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "rtdbd_dispatch.h"
+#include "cluster/rtdbd_epoch.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -342,6 +343,48 @@ TEST(Dispatch, NotifyFrameAndRbeGateAreSharedSemantics) {
     EXPECT_TRUE(rtdbd_dispatch_notify_rbe(&sub, &w, &meta));
     rtdbd_subtab_free(&sub);
 
+    indurtdb_h_close(h);
+}
+
+/* 本地写推进 epoch（v3.12 本地写推进epoch）：成功写 +1、失败写不变。 */
+TEST(Dispatch, SuccessfulWriteAdvancesEpochFailedDoesNot)
+{
+    indurtdb_cfg_t cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.max_points = 64;
+    cfg.max_subscribers = 4;
+    char inst[64];
+    std::snprintf(inst, sizeof(inst), "dispatch_epoch_%d", static_cast<int>(getpid()));
+    indurtdb_t *h = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&h, inst, &cfg), 0);
+    ASSERT_EQ(indurtdb_h_create_point(h, 1, "p1", INDURTDB_TYPE_INT32,
+                                      INDURTDB_ACCESS_READ_WRITE), 0);
+    irt_policy_t allow;
+    irt_policy_init(&allow);
+    const char *pp = "/tmp/indurtdb_dispatch_epoch_policy.txt";
+    { FILE *f = std::fopen(pp, "w"); ASSERT_NE(f, nullptr); std::fputs("1000:*:0:999\n", f); std::fclose(f); }
+    uint32_t pl = 0;
+    ASSERT_EQ(irt_policy_load(&allow, pp, &pl), 0);
+    rtdbd_conf_t conf; rtdbd_conf_init(&conf);
+    rtdbd_write_req_t w;
+    std::memset(&w, 0, sizeof(w));
+    w.point_id = 1; w.type = RTDBD_TYPE_INT32;
+    int32_t v = 7; std::memcpy(&w.value_bits, &v, sizeof(v));
+    indurtdb_meta_t meta; std::memset(&meta, 0, sizeof(meta));
+
+    rtdbd_epoch_reset_for_test();
+    const uint64_t e0 = rtdbd_epoch_current();
+    /* 失败写：空策略 DENIED → epoch 不变 */
+    irt_policy_t deny; irt_policy_init(&deny);
+    EXPECT_EQ(rtdbd_dispatch_write(h, &deny, &conf, &w, 1000u, 0u, &meta), RTDBD_ST_DENIED);
+    EXPECT_EQ(rtdbd_epoch_current(), e0);
+    /* 成功写 → +1 */
+    EXPECT_EQ(rtdbd_dispatch_write(h, &allow, &conf, &w, 1000u, 0u, &meta), RTDBD_ST_OK);
+    EXPECT_EQ(rtdbd_epoch_current(), e0 + 1u);
+    /* 再次成功写 → 再 +1 */
+    EXPECT_EQ(rtdbd_dispatch_write(h, &allow, &conf, &w, 1000u, 0u, &meta), RTDBD_ST_OK);
+    EXPECT_EQ(rtdbd_epoch_current(), e0 + 2u);
+    rtdbd_epoch_reset_for_test();
     indurtdb_h_close(h);
 }
 
