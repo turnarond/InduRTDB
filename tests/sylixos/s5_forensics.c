@@ -208,6 +208,14 @@ static bool collect_digest(vsoa_client_t *plc, char *out_hex, size_t hex_cap, ui
             }
             p->timestamp_ns = g.timestamp_ns;
             p->source_timestamp_ns = g.source_ts_ns; /* S5c P1-2：非 timestamp_ns */
+            /* 读写一致性诊断：打印 list 返回的 id 与 GET 回读的数值（临时自证） */
+            if (g.type == RTDBD_TYPE_INT32) {
+                int32_t dbg_v = -1;
+                memcpy(&dbg_v, &g.value_bits, sizeof(dbg_v));
+                printf("[S5-diag] list_id=%u get_id=%u type=%u value=%d\n",
+                       (unsigned)infos[i].point_id, (unsigned)g.point_id,
+                       (unsigned)g.type, (int)dbg_v);
+            }
         }
         /* S5c P0-3：offset 是起始 id；续扫 = 上页最后 point_id + 1。 */
         offset = (uint64_t)infos[cnt - 1u].point_id + 1u;
@@ -467,8 +475,25 @@ int main(int argc, char **argv)
                   wr.status == 0x80u;
         printf("[S5-write] point=%u value=%d status=0x%02x %s\n",
                (unsigned)w.point_id, (int)v, (unsigned)wr.status, ok ? "OK" : "FAIL");
-        printf("S5_RESULT: %s\n", ok ? "PASS" : "FAIL");
-        return ok ? 0 : 1;
+        /* 写后同连接回读自证：直接判定"值是否进同一 shm" vs "读路径问题"。 */
+        rtdbd_get_req_t gr;
+        memset(&gr, 0, sizeof(gr));
+        gr.point_id = w.point_id;
+        rpc_reply_t grr;
+        bool read_ok = call_rpc(plc.c, "/indurtdb/v1/point/get", &gr, sizeof(gr), &grr) &&
+                       grr.status == 0x80u && grr.body_len >= sizeof(rtdbd_get_resp_t);
+        int32_t read_back = -1;
+        if (read_ok) {
+            rtdbd_get_resp_t g;
+            memcpy(&g, grr.body, sizeof(g));
+            if (g.type == RTDBD_TYPE_INT32) memcpy(&read_back, &g.value_bits, sizeof(read_back));
+        }
+        printf("[S5-write-readback] point=%u wrote=%d read=%d match=%s\n",
+               (unsigned)w.point_id, (int)v, (int)read_back,
+               read_ok && read_back == v ? "YES" : "NO");
+        bool coherent = ok && read_ok && read_back == v;
+        printf("S5_RESULT: %s\n", coherent ? "PASS" : "FAIL");
+        return coherent ? 0 : 1;
     } else if (strcmp(mode, "p10") == 0) {
         /* S2c 双源采集：源 A=sync_peer 身份连 peer server（18998/管理IP）取 /sync/hello；
          * 源 B=PLC 身份连 admin loopback（18999）取点集独立重算。两身份/两 server 分离。 */
