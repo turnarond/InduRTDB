@@ -4,6 +4,27 @@ All notable changes to InduRTDB.
 
 ---
 
+## [3.12.1] — 2026-11-30「同步链路边界版（fence）」
+
+> **边界版**：延续 `fence` 口径——**不是生产可用版**。发布门仍 **FAIL 7**（B 段 P3/P6/P7/P8/P9/P10/P11 pending），对外口径维持"未验证、不支持生产部署"。tag `v3.12.1-fence`（非 `v3.12.1` 正式版）；**已合入 main/release/v3.12**（8 个 feature 分支线性链 20 commits）。上一边界版 `v3.12.0-fence` 保持发布点 `d6e2a0c` 不动。
+
+### Added
+- **S2b 跨机同步 connector**：rtdbd 产品内 VSOA client connector（peers-file 解析/跨机 bind 拒 0.0.0.0/双 server 端口隔离、fd/input 分流）、入站四段 apply（header 56B+ids 252B / points 8064B<8192B）、多页重组（8 页×63 点、TTL/重复页拒）、主动 `/sync/hello` + `peer_state[]`；P7 `deny_non_loopback` 真取（0x82=130，4/4 字段齐）与独立复验签。
+- **P10/P11 真值路径（逻辑层 + host 仿真）**：逻辑选源 `(epoch,node_id)` + 候选合并 + sync_tick + `/sync/snapshot/full` 拉全量 + 文件证据；双源反恒真取证工具（`s5_forensics p10`）；agent 不伪造、字段不全保持 unavailable。
+- **S5e rtdbd 内部快照应用**：cluster 内部 apply（point_ids 映射/真失败路径/陈旧拒绝）+ epoch 栅门真接线 3 处受控 view（hello/delta/候选集）；原子性仅同步受控 view，不宣称全局原子。
+- **收敛链修复**：本地写推进 epoch → connector 出站 URL 版本前缀修复 → epoch 分离 `known_max`/`current`（hello 只观察、apply 才发布）+ `rtdbd_pull_decide` 纯判据（变异测试证伪）。host 两节点收敛仿真验证完整链，秒级可证伪、替代真机拔线。
+- **发布门豁免字段机器判据**：权威字段全 7 项 + `unavailable_exempt` 白名单机检 + 二签强制（拒"白名单+自签"假绿），16 项 self-test 全绿。
+
+### Known limits
+- **P10/P11 仍 pending**：host 仿真验证逻辑链，但不满足 6/6 真机现场判据；P10 三字段/P11 `machine_restart_pull_full` 保持 unavailable，不填假 measured。
+- 发布门 **FAIL 7** 不放行；P7/P8 字段齐但 status 仍 pending。
+- 真机 6/6 收敛验证留待后续现场窗口（.223 telnet 满、现场测试条件受限）。
+
+### Release state
+- VERSION 3.12.1；tag `v3.12.1-fence`；已合 main/release/v3.12 并推送；发布门 FAIL 7（未放行）；对外平台口径"未验证、不支持生产部署"。红线：lib API/117/opcode/ABI/POD/对外口径未改、tag `v3.12.0-fence` 不移动。
+
+---
+
 ## [3.12.0] — 2026-11-26「功能边界版（fence）」
 
 > **边界版**：以当前已实现功能为边界发布；**不是生产可用版**。发布门仍 FAIL 7（B 段 P3/P6/P9/P10/P11 pending），对外口径维持"未验证、不支持生产部署"。tag `v3.12.0-fence`（非 `v3.12.0`），不合 main。
