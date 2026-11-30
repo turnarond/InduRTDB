@@ -90,6 +90,11 @@ int irt_shm_init(irt_shm_t* s, const char* instance_id,
     irt_header_t* hdr = (irt_header_t*)s->base;
 
     if (irt_shm_os_is_owner(&s->os)) {
+        /* SylixOS 的新建 shm 段不保证零填充（Linux 上 mmap 新段读零，掩盖了这一点）：
+         * 板上实测点槽位残留脏名，create_point 对每个 id 都误判 "point id already
+         * registered"。owner 建段时显式清零整段；attach 侧绝不能清零 —— 那会抹掉
+         * 在用的点位。 */
+        if (s->base && s->total_size > 0) memset(s->base, 0, s->total_size);
         memset(hdr, 0, sizeof(irt_header_t));
         hdr->magic          = IRT_MAGIC;
         hdr->version        = IRT_SHM_VERSION;
