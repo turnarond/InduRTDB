@@ -36,6 +36,7 @@
 #include "vsoa/vsoa_connector.h" /* S2b：peer connector fd 合并 */
 #include "cluster/rtdbd_select_source.h" /* P10/P11：选源 */
 #include "cluster/rtdbd_epoch.h" /* P10/P11：本机 epoch */
+#include "cluster/rtdbd_sync_logic.h" /* epoch 分离：rtdbd_pull_decide 纯判据 */
 #include "cluster/rtdbd_snapshot_apply.h" /* P10/P11：S5e apply */
 #include <arpa/inet.h>    /* S2b：--vsoa-bind 具体 IPv4 校验 */
 #include <sys/select.h>   /* FD_SETSIZE / fd_set：§8.3-3 单线程统一 poll 用 */
@@ -2219,8 +2220,10 @@ static void rtdbd_p10p11_sync_tick(void)
     if (nc == 0u) return;
     rtdbd_source_result_t res;
     if (!rtdbd_select_source(cands, nc, &res, NULL)) return;
-    if (res.winner_epoch <= rtdbd_epoch_current()) return; /* 低/同 epoch 不触发 */
-    if (strcmp(res.winner_node_id, self) == 0) return;      /* 本机胜出不拉 */
+    /* 两门 + 非本机（纯判据函数可单测可证伪）：门1 known_max>current 防御观察点遗漏，
+     * 门2 winner>current 主判据；不得化简为 winner<=known_max（会重新堵死拉取）。 */
+    if (!rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
+                           res.winner_epoch, strcmp(res.winner_node_id, self) == 0)) return;
     /* 首轮：对未发 sync hello 的 peer 发起（回包在后续 tick 进候选）。 */
     for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
         if (rtdbd_connector_hello_ok(g_connector, i) &&

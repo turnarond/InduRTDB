@@ -13,6 +13,7 @@
 
 #include "vsoa/vsoa_sync_protocol.h"
 #include "vsoa/vsoa_adapter.h" /* RTDBD_VSOA_URL_PREFIX + POD 定义（无 VSOA SDK 符号，OFF 构建安全） */
+#include "cluster/rtdbd_epoch.h" /* epoch 分离：observe_known_max / current */
 
 /* 出站 URL 单一来源（宏）——供连接器出站与单测共用，OFF 构建亦可见。 */
 const char *rtdbd_connector_sync_hello_url(void)
@@ -97,6 +98,8 @@ static void connector_sync_hello_cb(void *arg, vsoa_client_t *c, vsoa_header_t *
         p->data_len != sizeof(rtdbd_sync_hello_resp_t)) return;
     rtdbd_sync_hello_resp_t r;
     memcpy(&r, p->data, sizeof(r));
+    /* epoch 分离：主动回包与候选投影同源——观察进 known_max，供 sync_tick 门1 使用。 */
+    rtdbd_epoch_observe_known_max(r.epoch);
     st->epoch = r.epoch;
     st->struct_hash = r.struct_hash;
     st->value_digest = r.value_digest;
@@ -111,7 +114,7 @@ bool rtdbd_connector_send_sync_hello(rtdbd_connector_t *c, uint32_t idx)
     if (!c || idx >= c->n || !c->clients[idx] || !c->hello_ok[idx]) return false;
     rtdbd_sync_hello_req_t rq;
     memset(&rq, 0, sizeof(rq));
-    rq.epoch = 0u; /* 本机 epoch 由调用方注入时可覆盖；这里最小实现 */
+    rq.epoch = rtdbd_epoch_current(); /* 声明本机已应用 epoch，供对端 observe_known_max */
     vsoa_url_t url; memset(&url, 0, sizeof(url));
     url.url = (char *)rtdbd_connector_sync_hello_url();
     url.url_len = strlen(url.url);

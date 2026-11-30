@@ -23,6 +23,27 @@ TEST(RtdbdEpoch, NextMonotonicAndNonZero)
     EXPECT_EQ(rtdbd_epoch_current(), c);
 }
 
+/* epoch 分离：known_max 独立单调、不回退、与 current 解耦、reset 双清。 */
+TEST(RtdbdEpoch, KnownMaxSeparateFromCurrent)
+{
+    rtdbd_epoch_reset_for_test();
+    EXPECT_EQ(rtdbd_epoch_known_max(), 0u);          /* 双清 */
+    rtdbd_epoch_observe_known_max(10u);
+    EXPECT_EQ(rtdbd_epoch_known_max(), 10u);
+    rtdbd_epoch_observe_known_max(5u);               /* 小值不回退 */
+    EXPECT_EQ(rtdbd_epoch_known_max(), 10u);
+    EXPECT_EQ(rtdbd_epoch_current(), 0u);            /* observe 不碰 current */
+    uint64_t c = rtdbd_epoch_next();                 /* 本地写只推进 current */
+    EXPECT_EQ(rtdbd_epoch_current(), c);
+    EXPECT_EQ(rtdbd_epoch_known_max(), 10u);         /* known_max 不受 next 影响 */
+    rtdbd_epoch_advance_to(20u);                     /* apply 只推进 current */
+    EXPECT_EQ(rtdbd_epoch_current(), 20u);
+    EXPECT_EQ(rtdbd_epoch_known_max(), 10u);         /* apply 不写 observed */
+    rtdbd_epoch_reset_for_test();
+    EXPECT_EQ(rtdbd_epoch_known_max(), 0u);
+    EXPECT_EQ(rtdbd_epoch_current(), 0u);
+}
+
 TEST(RtdbdEpoch, StaleFrameRejected)
 {
     rtdbd_epoch_reset_for_test();

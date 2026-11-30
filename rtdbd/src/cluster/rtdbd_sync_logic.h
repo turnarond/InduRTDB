@@ -32,6 +32,13 @@ uint32_t rtdbd_sync_delta_scan(indurtdb_t *h, uint32_t max_points,
 /* snapshot 页数：向上取整；n_points=0 → 0 页。 */
 uint32_t rtdbd_sync_page_count(uint32_t n_points, uint32_t page_capacity);
 
+/* S2c pull 触发判据（纯逻辑，unit 可证伪）：仅当"已知更高 epoch + 胜者比已应用新 +
+ * 胜者非本机"三条件同时成立才拉全量。门1(known_max>current)是防御门——观察点与
+ * 候选投影同源时被门2 蕴含；门2(winner>current)是主判据。不得化简为
+ * winner<=known_max（observe 同源后近乎恒真，会重新堵死拉取）。 */
+bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
+                       uint64_t winner_epoch, bool winner_is_self);
+
 /* WAIT ack 阈值：peer_epochs 中 >= min_epoch 的个数即 acks；ok=(acks>=required)。
  * 超时不回滚由 adapter pump 处理（本函数不阻塞、不做超时）。 */
 void rtdbd_sync_wait_eval(const uint64_t *peer_epochs, uint32_t n_peers,

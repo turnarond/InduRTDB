@@ -7,8 +7,12 @@
  * - 终态裁决 (epoch, node_id) 字典序最大可达节点（13 号:256）。
  *
  * 与 rtdbd_session_t.epoch（会话级、reset 归零）**无关**——session 字段仅展示，
- * 不参与同步裁决。本模块不持久化；跨重启由 S2 /sync/hello 取 max 经
- * rtdbd_epoch_advance_to() 推进。boot_id 仅作 tie-break，不参与 IR6 真值判定。
+ * 不参与同步裁决。本模块不持久化。
+ * epoch 分离（2026-11-30）：known_max = /sync/hello 观察到的对端最大 epoch
+ * （rtdbd_epoch_observe_known_max 单调不回退，不触碰 current）；current = 本机
+ * 已应用数据 epoch（rtdbd_epoch_next 本地写 / rtdbd_epoch_advance_to apply 成功后推进）。
+ * 二者解耦，解开"hello 抬高 current 却不拉全量"的死锁；不要求 known_max>=current。
+ * boot_id 仅作 tie-break，不参与 IR6 真值判定。
  */
 #ifndef RTDBD_EPOCH_H_
 #define RTDBD_EPOCH_H_
@@ -38,7 +42,9 @@ typedef struct {
 uint64_t rtdbd_epoch_next(void);           /* 分配下一个 epoch（> current） */
 uint64_t rtdbd_epoch_current(void);        /* 当前 epoch（初始 0） */
 bool rtdbd_epoch_is_stale(uint64_t frame_epoch); /* frame_epoch < current → true */
-void rtdbd_epoch_advance_to(uint64_t epoch);     /* 推进到 max(current, epoch) */
+void rtdbd_epoch_advance_to(uint64_t epoch);     /* 推进到 max(current, epoch)：仅 apply 成功后调用 */
+uint64_t rtdbd_epoch_known_max(void);            /* hello 观察到的最大 epoch（回读） */
+void rtdbd_epoch_observe_known_max(uint64_t epoch); /* max(known_max, epoch)，不回退、不碰 current */
 
 /* 构造字典序键；比较返回 -1/0/1（a<b / a==b / a>b）。 */
 rtdbd_epoch_key_status_t rtdbd_epoch_key(uint64_t epoch, uint64_t boot_id,

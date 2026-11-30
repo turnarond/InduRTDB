@@ -1,0 +1,7 @@
+=== 变异测试：把门1 (known_max>current) 错改为 (winner<=known_max) → PullDecide 必须 FAIL ===
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_sync_watermark.cpp:98: Failure
+[  FAILED  ] SyncWatermark.PullDecide (0 ms)
+[  FAILED  ] 1 test, listed below:
+[  FAILED  ] SyncWatermark.PullDecide
+MUTANT_RC=1（可证伪成立）
+恢复正确实现后 test_c_sync_watermark/test_c_epoch 全绿。

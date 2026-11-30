@@ -1,0 +1,10 @@
+=== RED: known_max/PullDecide 未实现，编译应失败 ===
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_sync_watermark.cpp:95:18: error: ‘rtdbd_pull_decide’ was not declared in this scope
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_sync_watermark.cpp:98:17: error: ‘rtdbd_pull_decide’ was not declared in this scope
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_sync_watermark.cpp:100:18: error: ‘rtdbd_pull_decide’ was not declared in this scope
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_sync_watermark.cpp:102:18: error: ‘rtdbd_pull_decide’ was not declared in this scope
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_sync_watermark.cpp:104:18: error: ‘rtdbd_pull_decide’ was not declared in this scope
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_epoch.cpp:30:15: error: ‘rtdbd_epoch_known_max’ was not declared in this scope; did you mean ‘rtdbd_epoch_key_t’?
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_epoch.cpp:31:5: error: ‘rtdbd_epoch_observe_known_max’ was not declared in this scope
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_epoch.cpp:32:15: error: ‘rtdbd_epoch_known_max’ was not declared in this scope; did you mean ‘rtdbd_epoch_key_t’?
+/home/yanchaodong/work/my_open_source/InduRTDB/tests/unit/test_c_epoch.cpp:34:15: error: ‘rtdbd_epoch_known_max’ was not declared in this scope; did you mean ‘rtdbd_epoch_key_t’?

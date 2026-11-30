@@ -60,3 +60,12 @@ void rtdbd_sync_wait_eval(const uint64_t *peer_epochs, uint32_t n_peers,
     if (acks) *acks = a;
     if (ok) *ok = (a >= required_acks);
 }
+
+bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
+                       uint64_t winner_epoch, bool winner_is_self)
+{
+    /* 三条件合取：非本机 + 已知更高 epoch（防御门）+ 胜者比已应用新（主判据）。
+     * 同源观察下 known_max>=winner，门1 被门2 蕴含；保留门1 防观察点遗漏。
+     * 不得写成 winner<=known_max：observe 同源后近乎恒真，会堵死拉取。 */
+    return !winner_is_self && (known_max > current) && (winner_epoch > current);
+}

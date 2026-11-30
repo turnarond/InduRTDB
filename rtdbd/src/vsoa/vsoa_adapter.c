@@ -663,9 +663,10 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         ps->value_digest = rq.value_digest; ps->n_points = rq.n_points;
         memcpy(ps->node_id, rq.node_id, sizeof(ps->node_id));
         ps->valid = true;
-        /* S2b：兑现 rtdbd_epoch.h:10-11 的"跨重启取 max"承诺——单向 max，
-         * 低 epoch 不回退；调用方是 sync_peer 成员源（sync_gate_allowed 已验）。 */
-        rtdbd_epoch_advance_to(rq.epoch);
+        /* epoch 分离（2026-11-30）：hello 只观察对端 epoch 进 known_max，
+         * 绝不抬 current——current 仅由本地写 next()/apply 成功后 advance_to 推进，
+         * 否则会形成"epoch 追平但数据没追平"死锁。sync_gate_allowed 已验来源。 */
+        rtdbd_epoch_observe_known_max(rq.epoch);
         /* S5e 受控 view 栅门：apply 期间不发布混合态（旧 epoch + 新点值）。
          * 复用 RTDBD_ST_INTERNAL 作临时不可服务态，不改协议常量。 */
         if (rtdbd_snapshot_apply_is_applying()) {

@@ -88,6 +88,22 @@ TEST(SyncWatermark, StaleEpochRejected)
     EXPECT_FALSE(rtdbd_epoch_is_stale(e2));
 }
 
+/* epoch 分离：pull 触发判据（纯函数，可证伪；变异门1 后用例② 必须 FAIL）。 */
+TEST(SyncWatermark, PullDecide)
+{
+    /* ① known_max==current → 不拉 */
+    EXPECT_FALSE(rtdbd_pull_decide(5u, 5u, 5u, false));
+    /* ② winner > known_max > current（观察点遗漏场景）且非本机 → 拉；
+     *    变异把门1 改成 (winner<=known_max) 后本用例必须 FAIL */
+    EXPECT_TRUE(rtdbd_pull_decide(5u, 3u, 8u, false));
+    /* ③ winner==current → 不拉（胜者不比已应用新） */
+    EXPECT_FALSE(rtdbd_pull_decide(8u, 5u, 5u, false));
+    /* ④ 胜者是本机 → 不拉 */
+    EXPECT_FALSE(rtdbd_pull_decide(8u, 5u, 8u, true));
+    /* ⑤ known_max 领先但 winner 不新 → 不拉 */
+    EXPECT_FALSE(rtdbd_pull_decide(8u, 5u, 4u, false));
+}
+
 TEST(SyncWatermark, PageCount)
 {
     EXPECT_EQ(rtdbd_sync_page_count(0, 63), 0u);

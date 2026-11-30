@@ -66,6 +66,8 @@
 
 > **2026-11-28 生产发布 connector 出站 URL 前缀修复补登记**：[`v3.12-connector-出站URL前缀修复`](./02-需求文档/changes/v3.12-connector-出站URL前缀修复.md)。F3b 复测暴露 connector 两处出站 URL（`/sync/hello`、`/sync/snapshot/full`）缺 `/indurtdb/v1` 前缀 → 跨机 epoch 不传播、不收敛。两轮评审（首轮 1 P0 函数落点 OFF 宏矛盾 + 3 P1 + 2 P2 全修 → 终验通过）；实施：include 移出 #ifdef、两 URL 函数置无条件区（宏单一来源）、出站改用函数、unit OFF 构建全路径断言 GREEN（RED 归档）；门禁 ALL GREEN、117 绿、OFF 77/77、AArch64 ELF 零警告、发布门仍 FAIL 7。**integration active 候选测试因环境残留进程占 18998 回滚（诚实标注），ON ctest 6 项 VSOA 失败系同一残留端口占用非代码问题**；F3b 现场复测另授权，P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/connector-url-fix` 分支、未合入。
 
+> **2026-11-30 生产发布 epoch 分离补登记**：[`v3.12-epoch分离-knownmax与current`](./02-需求文档/changes/v3.12-epoch分离-knownmax与current.md)。F3b URL 修复后复测暴露"epoch 追平但数据没追平"死锁——入站 hello 的 `advance_to` 抬高 current 却不拉全量。本切片把 epoch 拆为 `known_max`（hello 观察、不回退）与 `current`（本地写/ apply 发布），入站 hello 改 `observe`（解死锁关键）、出站 `rq.epoch=current`、sync_logic 纯判据 `rtdbd_pull_decide`（两门合取+非本机），unit 参数化+变异测试可证伪；两轮评审（首轮 1 P0+2 P1+5 P2、终验 2 P1 全修）；RED/变异归档、GREEN、门禁 ALL GREEN、117 绿、OFF 77/77、AArch64 ELF 零警告、发布门仍 FAIL 7（ON 前 69/86 全绿、test_vsoa_sync 历史挂起）。**F3b 现场复测另授权**，P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/epoch-split` 分支、未合入。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`

@@ -7,6 +7,19 @@
 #include <string.h>
 
 static uint64_t g_current_epoch = 0u;
+/* S2c epoch 分离：known_max = hello 观察到的对端最大 epoch（单调不回退）；
+ * current = 本机已应用数据 epoch（仅 next()/advance_to() 推进）。二者解耦。 */
+static uint64_t g_known_max_epoch = 0u;
+
+uint64_t rtdbd_epoch_known_max(void)
+{
+    return g_known_max_epoch;
+}
+
+void rtdbd_epoch_observe_known_max(uint64_t epoch)
+{
+    if (epoch > g_known_max_epoch) g_known_max_epoch = epoch;
+}
 
 uint64_t rtdbd_epoch_next(void)
 {
@@ -60,4 +73,5 @@ int rtdbd_epoch_key_compare(const rtdbd_epoch_key_t *a, const rtdbd_epoch_key_t 
 void rtdbd_epoch_reset_for_test(void)
 {
     g_current_epoch = 0u;
+    g_known_max_epoch = 0u; /* 双清：known_max/current 分离后必须同时复位 */
 }
