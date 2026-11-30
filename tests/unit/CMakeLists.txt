@@ -100,7 +100,8 @@ if(TARGET test_c_snapshot_apply)
     target_sources(test_c_snapshot_apply PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_snapshot_apply.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_digest.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_digest.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c)
     target_include_directories(test_c_snapshot_apply PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
         ${PROJECT_SOURCE_DIR}/rtdbd/src)

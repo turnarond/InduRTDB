@@ -9,6 +9,7 @@
 #include "indurtdb/indurtdb.h"
 #include "cluster/rtdbd_epoch.h"
 #include "cluster/rtdbd_snapshot_apply.h"
+#include "cluster/rtdbd_sync_logic.h"
 
 namespace {
 
@@ -159,4 +160,58 @@ TEST_F(SnapshotApplyTest, PreservesSourceTsQualityAndDigest)
         EXPECT_EQ(p.quality, INDURTDB_QUALITY_GOOD);
         EXPECT_EQ(p.source_timestamp_ns, pts[1][i].source_timestamp_ns);
     }
+}
+
+/* host 纯逻辑仿真：epoch 分离后两节点收敛链（代替真机拔线，秒级可重复）。
+ * 链：A 写→current 2 / known_max 1 → B observe(2) → pull_decide 触发 →
+ * B apply(snapshot epoch=2) → current 2 → 两门熄灭（不再拉）。 */
+TEST(SnapshotApply, TwoNodeConvergenceSimulation)
+{
+    rtdbd_epoch_reset_for_test();
+    rtdbd_snapshot_apply_reset_for_test();
+    /* 阶段1：A 本地写推进 current 到 2；known_max 仍 0（本机领先，合法） */
+    ASSERT_EQ(rtdbd_epoch_next(), 1u);
+    ASSERT_EQ(rtdbd_epoch_next(), 2u);
+    EXPECT_EQ(rtdbd_epoch_current(), 2u);
+    EXPECT_EQ(rtdbd_epoch_known_max(), 0u); /* next() 不碰 known_max */
+
+    /* 阶段2：B（本测试同一进程模拟）收到 A 的 hello epoch=2，observe 进 known_max。
+     * B 自身 current 停在 1（已应用旧数据）——关键：observe 不抬 current。 */
+    /* 先复位模拟 B（current=1、known_max=0），再 observe A 的 2 */
+    rtdbd_epoch_reset_for_test();
+    ASSERT_EQ(rtdbd_epoch_next(), 1u); /* B 已应用 epoch=1 */
+    rtdbd_epoch_observe_known_max(2u); /* 收到 A 的 hello */
+    EXPECT_EQ(rtdbd_epoch_current(), 1u);
+    EXPECT_EQ(rtdbd_epoch_known_max(), 2u);
+
+    /* 阶段3：pull_decide 判据——known_max 2>current 1 且 winner 2>1 且非本机 → 拉 */
+    EXPECT_TRUE(rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
+                                  2u, false));
+    /* 不变量反例：若 hello 曾用 advance_to 抬 current 到 2（旧 bug），判据熄灭 */
+    EXPECT_FALSE(rtdbd_pull_decide(2u, 2u, 2u, false));
+
+    /* 阶段4：B apply A 的快照（epoch=2）→ current 升到 2 */
+    indurtdb_cfg_t cfg{}; cfg.max_points = 8; cfg.max_subscribers = 0;
+    char inst[64]; snprintf(inst, sizeof(inst), "conv_sim_%d", (int)getpid());
+    indurtdb_t *h = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&h, inst, &cfg), 0);
+    ASSERT_EQ(indurtdb_h_create_point(h, 1, "p1", INDURTDB_TYPE_INT32,
+                                      INDURTDB_ACCESS_READ_WRITE), 0);
+    uint32_t ids[1] = {1u};
+    indurtdb_point_t pts[1] = {};
+    pts[0].type = INDURTDB_TYPE_INT32; pts[0].value.i = 8888;
+    pts[0].quality = INDURTDB_QUALITY_GOOD;
+    uint32_t applied = 0, failed = 0;
+    ASSERT_TRUE(rtdbd_snapshot_apply(h, ids, pts, 1u, 2u, &applied, &failed));
+    EXPECT_EQ(applied, 1u); EXPECT_EQ(failed, 0u);
+    EXPECT_EQ(rtdbd_epoch_current(), 2u); /* apply 发布 current */
+    EXPECT_EQ(rtdbd_epoch_known_max(), 2u);
+
+    /* 阶段5：值落地 + 两门熄灭（收敛完成） */
+    indurtdb_point_t got{}; ASSERT_EQ(indurtdb_h_read_point(h, 1, &got), 0);
+    EXPECT_EQ(got.value.i, 8888);
+    EXPECT_FALSE(rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
+                                   2u, false)); /* known_max==current==2 → 不再拉 */
+    indurtdb_h_close(h);
+    rtdbd_epoch_reset_for_test();
 }
