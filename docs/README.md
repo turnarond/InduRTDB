@@ -68,6 +68,8 @@
 
 > **2026-11-30 生产发布 epoch 分离补登记**：[`v3.12-epoch分离-knownmax与current`](./02-需求文档/changes/v3.12-epoch分离-knownmax与current.md)。F3b URL 修复后复测暴露"epoch 追平但数据没追平"死锁——入站 hello 的 `advance_to` 抬高 current 却不拉全量。本切片把 epoch 拆为 `known_max`（hello 观察、不回退）与 `current`（本地写/ apply 发布），入站 hello 改 `observe`（解死锁关键）、出站 `rq.epoch=current`、sync_logic 纯判据 `rtdbd_pull_decide`（两门合取+非本机），unit 参数化+变异测试可证伪；两轮评审（首轮 1 P0+2 P1+5 P2、终验 2 P1 全修）；RED/变异归档、GREEN、门禁 ALL GREEN、117 绿、OFF 77/77、AArch64 ELF 零警告、发布门仍 FAIL 7（ON 前 69/86 全绿、test_vsoa_sync 历史挂起）。**F3b 现场复测另授权**，P10/P11 仍 pending、不填假 measured、不放行。本切片在 `feature/epoch-split` 分支、未合入。
 
+> **2026-12-01 v3.12.1 正式版路线裁决**：[`v3.12.1正式版路线裁决`](./plans/2026-12-01-v3.12.1正式版路线裁决.md)。用户裁决正式版版本固定 `3.12.1`；B 段字段走真实补齐，P7/P8 不再采用 `unavailable_exempt` 白名单 + 二签放行。2026-11-26 制度裁决中的 P7/P8 豁免路线仅保留作历史审计，已被本裁决覆盖。后续任务按 T0（路线落痕）→ T1（现场恢复）→ T2 P10/P11 真机取证 / T3 P7/P8 字段补齐 / T4 P3/P6/P9 产品出口 → T5 发布门归零与正式 `v3.12.1` tag 推进。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`
