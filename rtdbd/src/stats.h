@@ -24,6 +24,11 @@
 extern "C" {
 #endif
 
+/* T4 只读诊断 URL（单一来源；vsoa_adapter 内联分派与 listener 注册共用）。 */
+const char *rtdbd_stats_snapshot_url(void);
+const char *rtdbd_stats_defer_url(void);
+const char *rtdbd_stats_notify_gate_url(void);
+
 /* T4a/P3：完整 T3 统计快照（专有 /stats/snapshot 只读出口）。 */
 typedef struct {
     uint64_t wall_ms;

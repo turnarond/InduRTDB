@@ -1054,7 +1054,7 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
         return;
     }
     /* T4a/P3：完整 T3 快照统计只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
-    if (strcmp(bare, "/stats/snapshot") == 0) {
+    if (strcmp(bare, rtdbd_stats_snapshot_url()) == 0) {
         uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
         uint16_t tun = hdr ? ntohs(hdr->tunid) : 0u;
         vsoa_payload_t sp;
@@ -1078,7 +1078,7 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
     }
 
     /* T4c/P9：NOTIFY 门控诊断只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
-    if (strcmp(bare, "/stats/notify-gate") == 0) {
+    if (strcmp(bare, rtdbd_stats_notify_gate_url()) == 0) {
         uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
         uint16_t tun = hdr ? ntohs(hdr->tunid) : 0u;
         vsoa_payload_t sp;
@@ -1101,7 +1101,7 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
     }
 
     /* T4b/P6：延迟动作队列诊断只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
-    if (strcmp(bare, "/stats/defer") == 0) {
+    if (strcmp(bare, rtdbd_stats_defer_url()) == 0) {
         uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
         uint16_t tun = hdr ? ntohs(hdr->tunid) : 0u;
         vsoa_payload_t sp;
@@ -1437,7 +1437,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create_ex(const rtdbd_vsoa_handler_t *h
     /* T4a/P3：/stats/snapshot 只读 listener（专有、不进 13 表）。 */
     if (a->mode == RTDBD_VSOA_MODE_FULL) {
         char full[128];
-        int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, "/stats/snapshot");
+        int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, rtdbd_stats_snapshot_url());
         if (k <= 0 || (size_t)k >= sizeof(full)) {
             vsoa_server_close(a->server); free(a); return NULL;
         }
@@ -1452,7 +1452,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create_ex(const rtdbd_vsoa_handler_t *h
     /* T4c/P9：/stats/notify-gate 只读 listener（专有、不进 13 表）。 */
     if (a->mode == RTDBD_VSOA_MODE_FULL) {
         char full[128];
-        int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, "/stats/notify-gate");
+        int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, rtdbd_stats_notify_gate_url());
         if (k <= 0 || (size_t)k >= sizeof(full)) {
             vsoa_server_close(a->server); free(a); return NULL;
         }
@@ -1467,7 +1467,7 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create_ex(const rtdbd_vsoa_handler_t *h
     /* T4b/P6：/stats/defer 只读 listener（专有、不进 13 表）。 */
     if (a->mode == RTDBD_VSOA_MODE_FULL) {
         char full[128];
-        int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, "/stats/defer");
+        int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, rtdbd_stats_defer_url());
         if (k <= 0 || (size_t)k >= sizeof(full)) {
             vsoa_server_close(a->server); free(a); return NULL;
         }

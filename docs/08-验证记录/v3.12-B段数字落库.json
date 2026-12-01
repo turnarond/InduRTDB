@@ -7,7 +7,7 @@
     {
       "id": "P3",
       "status": "pending",
-      "ctest_case": "Gate_T3_WallClock",
+      "ctest_case": "Gate_T3_RealFullSnapshot",
       "fixture": "tests/integration/test_vsoa_snapshot.cpp",
       "fields": {},
       "evidence": "",
@@ -17,7 +17,7 @@
     {
       "id": "P6",
       "status": "pending",
-      "ctest_case": "IR3_DeferredQueue",
+      "ctest_case": "IR3_DeferredQueueExport",
       "fixture": "tests/integration/test_vsoa_reconnect.cpp",
       "fields": {},
       "evidence": "",
@@ -58,7 +58,7 @@
     {
       "id": "P9",
       "status": "pending",
-      "ctest_case": "IR5_NotifyDirection",
+      "ctest_case": "IR5_NotifyGateExport",
       "fixture": "tests/integration/test_vsoa_notify.cpp",
       "fields": {},
       "evidence": "",

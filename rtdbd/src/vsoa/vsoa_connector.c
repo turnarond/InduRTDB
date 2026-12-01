@@ -14,6 +14,7 @@
 #include "vsoa/vsoa_sync_protocol.h"
 #include "vsoa/vsoa_adapter.h" /* RTDBD_VSOA_URL_PREFIX + POD 定义（无 VSOA SDK 符号，OFF 构建安全） */
 #include "cluster/rtdbd_epoch.h" /* epoch 分离：observe_known_max / current */
+#include "stats.h" /* T4a/P3：snapshot_stats 生产埋点 */
 
 /* 出站 URL 单一来源（宏）——供连接器出站与单测共用，OFF 构建亦可见。 */
 const char *rtdbd_connector_sync_hello_url(void)
@@ -138,6 +139,14 @@ uint32_t rtdbd_connector_n(rtdbd_connector_t *c)
 /* ---- P10/P11：出站拉全量（client call /sync/snapshot/full） ---- */
 static rtdbd_connector_pull_apply_fn g_pull_apply_fn = NULL;
 static void *g_pull_apply_ctx = NULL;
+static uint64_t g_pull_start_ns = 0u; /* T4a/P3：本次全量拉取起点（page 0） */
+
+static uint64_t connector_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 static uint32_t g_pull_ids[RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS];
 static indurtdb_point_t g_pull_pts[RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS];
 
@@ -163,8 +172,15 @@ static void connector_pull_full_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h
     if (!rtdbd_connector_apply_absorb(hdr->epoch, hdr->node_id, hdr->total_pages,
                                       hdr->page_index, ids, pts, n,
                                       g_pull_ids, g_pull_pts, &out_n)) return;
-    if (out_n > 0u && g_pull_apply_fn)
-        g_pull_apply_fn(g_pull_apply_ctx, g_pull_ids, g_pull_pts, out_n, hdr->epoch);
+    if (out_n > 0u) {
+        if (g_pull_start_ns != 0u) {
+            uint64_t elapsed = connector_now_ns() - g_pull_start_ns;
+            rtdbd_stats_note_snapshot_wall_ms(elapsed / 1000000u);
+            g_pull_start_ns = 0u;
+        }
+        if (g_pull_apply_fn)
+            g_pull_apply_fn(g_pull_apply_ctx, g_pull_ids, g_pull_pts, out_n, hdr->epoch);
+    }
 }
 
 bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t page_index)
@@ -174,6 +190,7 @@ bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t
     memset(&rq, 0, sizeof(rq));
     rq.page_index = page_index;
     rq.page_size = RTDBD_SYNC_APPLY_MAX_POINTS; /* 63 点/页 */
+    if (page_index == 0u) g_pull_start_ns = connector_now_ns(); /* T4a/P3 */
     vsoa_url_t url; memset(&url, 0, sizeof(url));
     url.url = (char *)rtdbd_connector_pull_full_url();
     url.url_len = strlen(url.url);

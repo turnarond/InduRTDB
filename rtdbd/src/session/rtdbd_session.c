@@ -307,8 +307,7 @@ bool rtdbd_session_notify_deliver_guard(const rtdbd_session_t *s, uint32_t point
     return true;
 }
 
-/* VSOA 生产路径未接线，当前恒 0；当前无生产调用点；属切片 5/IR1，见变更卡留白。
- * 本函数是供验收取证的纯逻辑 API，不由任何生产路径调用。 */
+/* T4c/P9：UDS caps-only DONE 生产路径调用该 record 记数；VSOA 不另建 caps 语义。 */
 void rtdbd_notify_counters_record_snapshot_done_caps_only(rtdbd_notify_counters_t *ctr)
 {
     if (ctr) {

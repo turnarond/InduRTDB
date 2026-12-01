@@ -687,3 +687,28 @@ add_test(NAME Gate_T1_SyncOverhead COMMAND test_release_gate_na --gtest_filter=R
 add_test(NAME Gate_T2_LocalP99     COMMAND test_release_gate_na --gtest_filter=ReleaseGateNa.Gate_T2_LocalP99)
 add_test(NAME Gate_T3_WallClock    COMMAND test_release_gate_na --gtest_filter=ReleaseGateNa.Gate_T3_WallClock)
 add_test(NAME Gate_T3_RSS          COMMAND test_release_gate_na --gtest_filter=ReleaseGateNa.Gate_T3_RSS)
+
+# T4：P3/P6/P9 产品出口真实证据载体（冻结名，台账 ctest_case 对应）。
+add_executable(test_vsoa_snapshot test_vsoa_snapshot.cpp
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c)
+target_include_directories(test_vsoa_snapshot PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include ${PROJECT_SOURCE_DIR}/rtdbd/src)
+target_link_libraries(test_vsoa_snapshot PRIVATE GTest::gtest GTest::gtest_main indurtdb)
+set_target_properties(test_vsoa_snapshot PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME Gate_T3_RealFullSnapshot COMMAND test_vsoa_snapshot --gtest_filter=ReleaseGateT3.Gate_T3_RealFullSnapshot)
+
+add_executable(test_vsoa_reconnect test_vsoa_reconnect.cpp
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c)
+target_include_directories(test_vsoa_reconnect PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include ${PROJECT_SOURCE_DIR}/rtdbd/src)
+target_link_libraries(test_vsoa_reconnect PRIVATE GTest::gtest GTest::gtest_main indurtdb)
+set_target_properties(test_vsoa_reconnect PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME IR3_DeferredQueueExport COMMAND test_vsoa_reconnect --gtest_filter=ReleaseGateP6.IR3_DeferredQueueExport)
+
+add_executable(test_vsoa_notify_gate test_vsoa_notify_gate.cpp
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/session/rtdbd_session.c
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c)
+target_include_directories(test_vsoa_notify_gate PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include ${PROJECT_SOURCE_DIR}/rtdbd/src ${PROJECT_SOURCE_DIR}/rtdbd/src/session)
+target_link_libraries(test_vsoa_notify_gate PRIVATE GTest::gtest GTest::gtest_main indurtdb)
+set_target_properties(test_vsoa_notify_gate PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME IR5_NotifyGateExport COMMAND test_vsoa_notify_gate --gtest_filter=ReleaseGateP9.IR5_NotifyGateExport)

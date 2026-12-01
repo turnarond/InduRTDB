@@ -14,6 +14,10 @@
 /* 计数器单例：文件域静态，零堆分配 */
 rtdbd_stats_t g_stats;
 
+const char *rtdbd_stats_snapshot_url(void) { return "/stats/snapshot"; }
+const char *rtdbd_stats_defer_url(void) { return "/stats/defer"; }
+const char *rtdbd_stats_notify_gate_url(void) { return "/stats/notify-gate"; }
+
 /* T4a/P3：完整 T3 统计聚合 */
 static rtdbd_snapshot_stats_t g_snapshot_stats;
 

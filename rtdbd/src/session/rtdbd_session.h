@@ -205,9 +205,8 @@ const char *rtdbd_defer_kind_name(rtdbd_defer_kind_t kind);
 typedef struct {
     uint64_t rbe_gate_hits;            /* RBE 通过并定向发送 */
     uint64_t rbe_gate_misses;          /* RBE 死区/量程未越过被抑制 */
-    /* SNAPSHOT_DONE 仅投 caps_negotiated 会话。**VSOA 生产路径未接线，当前恒 0；
-     * 当前无生产调用点；属切片 5/IR1，见变更卡留白**。IR 验收/运维读取时勿误认为
-     * 已实现生产定向（getter 是本切片的唯一读出口，务必注意该字段恒 0）。 */
+    /* SNAPSHOT_DONE 仅投 caps_negotiated 会话。T4c/P9 已接 UDS caps-only 生产路径；
+     * VSOA 不另建 caps 语义，计数由 /stats/notify-gate 只读暴露。 */
     uint64_t snapshot_done_caps_only;
     uint64_t peer_notify_leak;         /* 非订阅者/sync_peer 被判可发（须恒 0） */
 } rtdbd_notify_counters_t;
@@ -237,8 +236,7 @@ rtdbd_notify_gate_t rtdbd_session_notify_gate(rtdbd_session_t *s, uint32_t point
 bool rtdbd_session_notify_deliver_guard(const rtdbd_session_t *s, uint32_t point_id,
     rtdbd_notify_counters_t *ctr);
 
-/* VSOA 生产路径未接线，当前恒 0；当前无生产调用点；属切片 5/IR1，见变更卡留白。
- * 供验收取证的纯逻辑 API，不由任何生产路径调用。 */
+/* T4c/P9：UDS caps-only DONE 生产路径调用该 record 记数；供只读出口聚合。 */
 void rtdbd_notify_counters_record_snapshot_done_caps_only(rtdbd_notify_counters_t *ctr);
 void rtdbd_notify_counters_snapshot(const rtdbd_notify_counters_t *ctr,
                                     rtdbd_notify_counters_t *out);
