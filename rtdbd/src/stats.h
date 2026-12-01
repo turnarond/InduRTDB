@@ -24,6 +24,18 @@
 extern "C" {
 #endif
 
+/* T4a/P3：完整 T3 统计快照（专有 /stats/snapshot 只读出口）。 */
+typedef struct {
+    uint64_t wall_ms;
+    uint64_t frames;
+    uint64_t bytes;
+    uint64_t point_count;
+} rtdbd_snapshot_stats_t;
+rtdbd_snapshot_stats_t rtdbd_snapshot_stats_snapshot(void);
+void rtdbd_snapshot_stats_reset_for_test(void);
+void rtdbd_stats_note_snapshot_frame(uint32_t n_points, uint32_t bytes);
+void rtdbd_stats_note_snapshot_wall_ms(uint64_t ms);
+
 /* T4c/P9：NOTIFY 门控诊断的进程级聚合（UDS/VSOA 两前端共享）。
  * 字段与现有 32B rtdbd_notify_counters_t 一一对应，不新增公开 POD。 */
 rtdbd_notify_counters_t rtdbd_notify_stats_snapshot(void);

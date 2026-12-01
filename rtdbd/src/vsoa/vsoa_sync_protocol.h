@@ -25,7 +25,7 @@ extern "C" {
 /* S2b 入站 apply：四段分离 param=header+point_ids、data=points[]。
  * 单页 ≤63 点：param 56+63*4=308B、data 63*128=8064B < 8192B（尺寸预算见 S2b 卡）。 */
 #define RTDBD_SYNC_APPLY_MAX_POINTS 63u
-#define RTDBD_SYNC_APPLY_MAX_PAGES  8u
+#define RTDBD_SYNC_APPLY_MAX_PAGES  2048u
 #define RTDBD_SYNC_APPLY_TTL_MS     5000u
 #define RTDBD_SYNC_WAIT_TIMEOUT_MS 3000u
 

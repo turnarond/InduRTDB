@@ -86,6 +86,16 @@ uint16_t rtdbd_vsoa_adapter_port(const rtdbd_vsoa_adapter_t *a);
  * 属切片 5 待办，见 TDD 证据留白节）。 */
 rtdbd_notify_counters_t rtdbd_vsoa_adapter_notify_counters(const rtdbd_vsoa_adapter_t *a);
 
+/* T4a/P3：/stats/snapshot 只读诊断 POD（独立新增，不改任何冻结 POD）。
+ * RSS 两端分别由现场 harness 读 /proc/self/status VmRSS，不在此 POD 内伪读对端。 */
+typedef struct {
+    uint64_t wall_ms;
+    uint64_t frames;
+    uint64_t bytes;
+    uint64_t point_count;
+} rtdbd_snapshot_stats_pod_t;
+_Static_assert(sizeof(rtdbd_snapshot_stats_pod_t) == 32u, "snapshot stats POD must be 32B");
+
 /* T4b/P6：/stats/defer 只读诊断 POD（独立新增，不改任何冻结 POD）。 */
 typedef struct {
     uint64_t deferred_ops;

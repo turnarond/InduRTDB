@@ -1,0 +1,11 @@
+=== T4a RED ===
+FullSnapshotCapacity 504<100k；SnapshotStats API 未定义
+=== T4a GREEN ===
+[----------] 2 tests from S2b (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 2 tests from 1 test suite ran. (0 ms total)
+[  PASSED  ] 2 tests.
+=== GATE/OFF ===
+ALL GREEN（证据：build/check-all-20261201-153518.log）
+OFF 77/77

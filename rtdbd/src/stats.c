@@ -14,6 +14,31 @@
 /* 计数器单例：文件域静态，零堆分配 */
 rtdbd_stats_t g_stats;
 
+/* T4a/P3：完整 T3 统计聚合 */
+static rtdbd_snapshot_stats_t g_snapshot_stats;
+
+rtdbd_snapshot_stats_t rtdbd_snapshot_stats_snapshot(void)
+{
+    return g_snapshot_stats;
+}
+
+void rtdbd_snapshot_stats_reset_for_test(void)
+{
+    memset(&g_snapshot_stats, 0, sizeof(g_snapshot_stats));
+}
+
+void rtdbd_stats_note_snapshot_frame(uint32_t n_points, uint32_t bytes)
+{
+    g_snapshot_stats.frames++;
+    g_snapshot_stats.bytes += bytes;
+    g_snapshot_stats.point_count += n_points;
+}
+
+void rtdbd_stats_note_snapshot_wall_ms(uint64_t ms)
+{
+    g_snapshot_stats.wall_ms = ms;
+}
+
 /* T4c/P9：NOTIFY 门控诊断聚合（UDS/VSOA 共享；不挂连接上下文） */
 static rtdbd_notify_counters_t g_notify_stats;
 

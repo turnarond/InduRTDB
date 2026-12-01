@@ -116,7 +116,8 @@ if(TARGET test_c_vsoa_connector)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/session/rtdbd_authz.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_peer_table.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_peers_global.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c)
     target_include_directories(test_c_vsoa_connector PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
         ${PROJECT_SOURCE_DIR}/rtdbd/src)

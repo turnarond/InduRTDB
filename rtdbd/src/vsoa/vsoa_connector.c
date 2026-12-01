@@ -314,21 +314,24 @@ bool rtdbd_pull_evidence_json(const char *source_node_id, uint64_t epoch,
     return n > 0 && (size_t)n < cap;
 }
 
-/* ---- 入站多页重组（8 组 × 8 页 × 63 点，TTL 5s，单线程） ---- */
+/* ---- 入站多页重组（1 组 × 2048 页 × 63 点，TTL 5s，单线程） ----
+ * T4a/P3：100k 点约 1588 页；单组避免多份 12.8MB 点位数组，仍有 epoch+node_id
+ * 隔离与 TTL。位图 2048 bit = 32×uint64_t，替代原 32bit。 */
 #define RTDBD_APPLY_MAX_TOTAL (RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS)
+#define RTDBD_APPLY_PAGE_WORDS ((RTDBD_SYNC_APPLY_MAX_PAGES + 63u) / 64u)
 typedef struct {
     bool     in_use;
     uint64_t epoch;
     char     node_id[32];
     uint32_t total_pages;
-    uint32_t got_mask;        /* 已收页位图（≤8 页） */
+    uint64_t got_mask[RTDBD_APPLY_PAGE_WORDS]; /* 已收页位图（≤2048 页） */
     uint32_t count;
     uint32_t ids[RTDBD_APPLY_MAX_TOTAL];
     indurtdb_point_t pts[RTDBD_APPLY_MAX_TOTAL];
     time_t   last_ns;         /* 简化：秒；TTL 5s */
 } apply_slot_t;
 
-static apply_slot_t g_apply_slots[8];
+static apply_slot_t g_apply_slots[1];
 
 bool rtdbd_connector_apply_absorb(uint64_t epoch, const char *node_id,
                                   uint32_t total_pages, uint32_t page_index,
@@ -344,7 +347,8 @@ bool rtdbd_connector_apply_absorb(uint64_t epoch, const char *node_id,
         n_points > RTDBD_SYNC_APPLY_MAX_POINTS) return false;
     time_t now = time(NULL);
     apply_slot_t *slot = NULL;
-    for (uint32_t i = 0u; i < 8u; ++i) {
+    const uint32_t nslots = (uint32_t)(sizeof(g_apply_slots) / sizeof(g_apply_slots[0]));
+    for (uint32_t i = 0u; i < nslots; ++i) {
         apply_slot_t *s = &g_apply_slots[i];
         if (!s->in_use) continue;
         if (now - s->last_ns > (time_t)(RTDBD_SYNC_APPLY_TTL_MS / 1000u)) {
@@ -355,24 +359,28 @@ bool rtdbd_connector_apply_absorb(uint64_t epoch, const char *node_id,
             strcmp(s->node_id, node_id) == 0) { slot = s; break; }
     }
     if (!slot) {
-        for (uint32_t i = 0u; i < 8u; ++i) {
+        for (uint32_t i = 0u; i < nslots; ++i) {
             if (!g_apply_slots[i].in_use) { slot = &g_apply_slots[i]; break; }
         }
-        if (!slot) return false; /* 8 组占满 */
+        if (!slot) return false; /* 重组槽占满 */
         memset(slot, 0, sizeof(*slot));
         slot->in_use = true; slot->epoch = epoch; slot->total_pages = total_pages;
         memcpy(slot->node_id, node_id, sizeof(slot->node_id) - 1u);
     }
-    uint32_t bit = 1u << page_index;
-    if (slot->got_mask & bit) return false; /* 重复页拒绝 */
+    uint32_t word = page_index / 64u;
+    uint64_t bit = 1ull << (page_index % 64u);
+    if (slot->got_mask[word] & bit) return false; /* 重复页拒绝 */
     if (slot->count + n_points > RTDBD_APPLY_MAX_TOTAL) return false;
-    slot->got_mask |= bit;
+    slot->got_mask[word] |= bit;
     slot->last_ns = now;
     memcpy(&slot->ids[slot->count], ids, (size_t)n_points * sizeof(uint32_t));
     memcpy(&slot->pts[slot->count], pts, (size_t)n_points * sizeof(indurtdb_point_t));
     slot->count += n_points;
-    uint32_t all = (1u << total_pages) - 1u;
-    if (slot->got_mask != all) return true; /* 尚未收齐——非错误，out_count 保持 0 */
+    bool all_received = true;
+    for (uint32_t i = 0u; i < total_pages; ++i) {
+        if (!(slot->got_mask[i / 64u] & (1ull << (i % 64u)))) { all_received = false; break; }
+    }
+    if (!all_received) return true; /* 尚未收齐——非错误，out_count 保持 0 */
     memcpy(out_ids, slot->ids, (size_t)slot->count * sizeof(uint32_t));
     memcpy(out_pts, slot->pts, (size_t)slot->count * sizeof(indurtdb_point_t));
     *out_count = slot->count;

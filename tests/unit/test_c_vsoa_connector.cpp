@@ -4,6 +4,7 @@
 extern "C" {
 #include "vsoa/vsoa_sync_protocol.h"
 #include "vsoa/vsoa_connector.h"
+#include "cluster/rtdbd_sync_logic.h"
 #include "session/rtdbd_authz.h"
 #include "stats.h"
 }
@@ -53,9 +54,10 @@ TEST(S2b, ConnectorPeerParsing)
 TEST(S2b, ApplyReassemblyBounded)
 {
     rtdbd_sync_snapshot_apply_hdr_t h{};
-    h.epoch = 7u; h.total_pages = 9u; h.page_index = 8u; h.n_points = 1u;
+    h.epoch = 7u; h.total_pages = RTDBD_SYNC_APPLY_MAX_PAGES + 1u;
+    h.page_index = RTDBD_SYNC_APPLY_MAX_PAGES; h.n_points = 1u;
     std::strncpy(h.node_id, "node-b", sizeof(h.node_id) - 1u);
-    // 超出有界重组上限（8 页）必须拒绝。
+    // 超出有界重组上限（T4a 扩容后 2048 页）必须拒绝。
     EXPECT_FALSE(rtdbd_connector_apply_page_valid(&h, sizeof(h)));
     h.total_pages = 2u; h.page_index = 1u;
     EXPECT_TRUE(rtdbd_connector_apply_page_valid(&h, sizeof(h)));
@@ -88,8 +90,9 @@ TEST(S2b, ApplyAbsorbRejectsOverBound)
     indurtdb_point_t pts[1] = {};
     uint32_t out_ids[1] = {}, out_n = 0u;
     indurtdb_point_t out_pts[1] = {};
-    EXPECT_FALSE(rtdbd_connector_apply_absorb(1u, "n", 9u, 0u, ids, pts, 1u,
-                                               out_ids, out_pts, &out_n)); // >8 页
+    EXPECT_FALSE(rtdbd_connector_apply_absorb(1u, "n", RTDBD_SYNC_APPLY_MAX_PAGES + 1u,
+                                               0u, ids, pts, 1u,
+                                               out_ids, out_pts, &out_n)); // >2048 页
 }
 
 /* URL 前缀修复（F3b 收敛阻塞）：出站 URL 必须带 /indurtdb/v1 版本段。 */
@@ -124,4 +127,28 @@ TEST(S2b, DeferStatsCounters)
     EXPECT_EQ(s.sub_rebuild_ok, 1u);
     EXPECT_EQ(s.caps_reset_ok, 1u);
     rtdbd_defer_stats_reset_for_test();
+}
+
+/* T4a/P3：全量链容量必须覆盖 100k 点（63 点/页 × 2048 页）。 */
+TEST(S2b, FullSnapshotCapacitySupports100k)
+{
+    EXPECT_GE(RTDBD_SYNC_APPLY_MAX_PAGES, 2048u);
+    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS, 129024u);
+    uint32_t pages = rtdbd_sync_page_count(100000u, RTDBD_SYNC_APPLY_MAX_POINTS);
+    EXPECT_EQ(pages, 1588u);
+    EXPECT_LE(pages, RTDBD_SYNC_APPLY_MAX_PAGES);
+}
+
+/* T4a/P3：T3 统计结构必须可测，坏样本（0 帧却报通过）FAIL。 */
+TEST(S2b, SnapshotStatsCounters)
+{
+    rtdbd_snapshot_stats_reset_for_test();
+    rtdbd_stats_note_snapshot_frame(63u, 8064u);
+    rtdbd_stats_note_snapshot_wall_ms(123u);
+    auto s = rtdbd_snapshot_stats_snapshot();
+    EXPECT_EQ(s.frames, 1u);
+    EXPECT_EQ(s.bytes, 8064u);
+    EXPECT_EQ(s.wall_ms, 123u);
+    EXPECT_EQ(s.point_count, 63u);
+    rtdbd_snapshot_stats_reset_for_test();
 }

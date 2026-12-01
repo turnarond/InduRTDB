@@ -750,11 +750,12 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         rtdbd_sync_snapshot_req_t rq;
         memcpy(&rq, req, sizeof(rq));
         uint32_t cap = rtdbd_sync_page_capacity(rq.page_size);
-        static indurtdb_point_t pts[512];
-        static uint32_t ids[512];
-        uint32_t n_all = 0u, maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
-        if (maxp > 512u) maxp = 512u;
-        for (uint32_t pid = 0; pid < maxp && n_all < 512u; ++pid) {
+        /* T4a/P3：全量快照源扩容到 100k 点（每页仍 ≤63 点/8192B）。 */
+        static indurtdb_point_t pts[100000u];
+        static uint32_t ids[100000u];
+        uint32_t n_all = 0u, maxp = a->readonly_max_points ? a->readonly_max_points : 100000u;
+        if (maxp > 100000u) maxp = 100000u;
+        for (uint32_t pid = 0; pid < maxp && n_all < 100000u; ++pid) {
             indurtdb_point_t pt;
             if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
             if (pt.name[0] == '\0') continue;
@@ -779,7 +780,10 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         }
         memcpy(a->resp, &hp, sizeof(hp));
         memcpy(a->resp + sizeof(hp), &ids[start], (size_t)n * sizeof(uint32_t));
-        if (n > 0u) { out.data = (uint8_t *)&pts[start]; out.data_len = (size_t)n * sizeof(indurtdb_point_t); }
+        if (n > 0u) {
+            out.data = (uint8_t *)&pts[start]; out.data_len = (size_t)n * sizeof(indurtdb_point_t);
+            rtdbd_stats_note_snapshot_frame(n, (uint32_t)out.data_len); /* T4a/P3 */
+        }
         (void)vsoa_server_cli_reply(server, id,
             (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
         return;
@@ -1049,6 +1053,30 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
         vsoa_sync_handle(a, server, id, hdr, bare, req, req_len, 4);
         return;
     }
+    /* T4a/P3：完整 T3 快照统计只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
+    if (strcmp(bare, "/stats/snapshot") == 0) {
+        uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
+        uint16_t tun = hdr ? ntohs(hdr->tunid) : 0u;
+        vsoa_payload_t sp;
+        memset(&sp, 0, sizeof(sp));
+        rtdbd_session_t *ss = cli_session(a, id);
+        if (!ss || !ss->cred.cred_ok || ss->role != RTDBD_ROLE_PLC || req_len != 0u) {
+            uint16_t st = (!ss || !ss->cred.cred_ok || ss->role != RTDBD_ROLE_PLC)
+                              ? RTDBD_ST_DENIED : RTDBD_ST_BAD_REQUEST;
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(st), seq, tun, &sp);
+            return;
+        }
+        rtdbd_snapshot_stats_t raw = rtdbd_snapshot_stats_snapshot();
+        rtdbd_snapshot_stats_pod_t pod = {raw.wall_ms, raw.frames, raw.bytes, raw.point_count};
+        memcpy(a->resp, &pod, sizeof(pod));
+        sp.data = (char *)a->resp;
+        sp.data_len = sizeof(pod);
+        (void)vsoa_server_cli_reply(server, id,
+            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &sp);
+        return;
+    }
+
     /* T4c/P9：NOTIFY 门控诊断只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
     if (strcmp(bare, "/stats/notify-gate") == 0) {
         uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
@@ -1404,6 +1432,21 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create_ex(const rtdbd_vsoa_handler_t *h
             if (!vsoa_server_add_listener(a->server, &u, vsoa_on_cmd, a)) {
                 vsoa_server_close(a->server); free(a); return NULL;
             }
+        }
+    }
+    /* T4a/P3：/stats/snapshot 只读 listener（专有、不进 13 表）。 */
+    if (a->mode == RTDBD_VSOA_MODE_FULL) {
+        char full[128];
+        int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, "/stats/snapshot");
+        if (k <= 0 || (size_t)k >= sizeof(full)) {
+            vsoa_server_close(a->server); free(a); return NULL;
+        }
+        vsoa_url_t u;
+        memset(&u, 0, sizeof(u));
+        u.url = full;
+        u.url_len = strlen(full);
+        if (!vsoa_server_add_listener(a->server, &u, vsoa_on_cmd, a)) {
+            vsoa_server_close(a->server); free(a); return NULL;
         }
     }
     /* T4c/P9：/stats/notify-gate 只读 listener（专有、不进 13 表）。 */
