@@ -86,6 +86,15 @@ uint16_t rtdbd_vsoa_adapter_port(const rtdbd_vsoa_adapter_t *a);
  * 属切片 5 待办，见 TDD 证据留白节）。 */
 rtdbd_notify_counters_t rtdbd_vsoa_adapter_notify_counters(const rtdbd_vsoa_adapter_t *a);
 
+/* T4b/P6：/stats/defer 只读诊断 POD（独立新增，不改任何冻结 POD）。 */
+typedef struct {
+    uint64_t deferred_ops;
+    uint64_t callback_reconnect_attempts;
+    uint64_t sub_rebuild_ok;
+    uint64_t caps_reset_ok;
+} rtdbd_defer_stats_pod_t;
+_Static_assert(sizeof(rtdbd_defer_stats_pod_t) == 32u, "defer stats POD must be 32B");
+
 /* 设置服务端能力配置快照（/caps 用）。由上层（rtdbd 主循环）从运行配置填充。
  * 未设置时 /caps 回 NOT_IMPLEMENTED —— 宁可显式未实现，也不用零值糊弄对端。 */
 void rtdbd_vsoa_adapter_set_cfg(rtdbd_vsoa_adapter_t *a, const rtdbd_dispatch_cfg_t *cfg);

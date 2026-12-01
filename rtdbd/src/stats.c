@@ -8,10 +8,44 @@
 #include "stats.h"
 
 #include <indurtdb/indurtdb.h>
+#include <string.h>
 #include <time.h>
 
 /* 计数器单例：文件域静态，零堆分配 */
 rtdbd_stats_t g_stats;
+
+/* T4b/P6：延迟动作诊断计数（进程级、单线程；不挂 rtdbd_ctx_t） */
+static rtdbd_defer_stats_t g_defer_stats;
+
+rtdbd_defer_stats_t rtdbd_defer_stats_snapshot(void)
+{
+    return g_defer_stats;
+}
+
+void rtdbd_defer_stats_reset_for_test(void)
+{
+    memset(&g_defer_stats, 0, sizeof(g_defer_stats));
+}
+
+void rtdbd_stats_note_defer_executed(void)
+{
+    g_defer_stats.deferred_ops++;
+}
+
+void rtdbd_stats_note_callback_reconnect(void)
+{
+    g_defer_stats.callback_reconnect_attempts++;
+}
+
+void rtdbd_stats_note_sub_rebuild_ok(void)
+{
+    g_defer_stats.sub_rebuild_ok++;
+}
+
+void rtdbd_stats_note_caps_reset_ok(void)
+{
+    g_defer_stats.caps_reset_ok++;
+}
 
 static uint64_t now_ns(void)
 {

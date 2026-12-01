@@ -5,6 +5,7 @@ extern "C" {
 #include "vsoa/vsoa_sync_protocol.h"
 #include "vsoa/vsoa_connector.h"
 #include "session/rtdbd_authz.h"
+#include "stats.h"
 }
 
 #include <cstring>
@@ -102,4 +103,25 @@ TEST(S2b, ConnectorOutboundUrlsHaveVersionPrefix)
     EXPECT_STREQ(p, "/indurtdb/v1/sync/snapshot/full");
     EXPECT_EQ(std::strncmp(h, "/indurtdb/v1/", 13), 0); // 删前缀即 FAIL
     EXPECT_EQ(std::strncmp(p, "/indurtdb/v1/", 13), 0);
+}
+
+/* T4b/P6：defer 诊断计数必须可测；坏样本（事件未发生却置1）FAIL。 */
+TEST(S2b, DeferStatsCounters)
+{
+    rtdbd_defer_stats_reset_for_test();
+    rtdbd_defer_stats_t s = rtdbd_defer_stats_snapshot();
+    EXPECT_EQ(s.deferred_ops, 0u);
+    EXPECT_EQ(s.callback_reconnect_attempts, 0u);
+    EXPECT_EQ(s.sub_rebuild_ok, 0u);
+    EXPECT_EQ(s.caps_reset_ok, 0u);
+    rtdbd_stats_note_defer_executed();
+    rtdbd_stats_note_callback_reconnect();
+    rtdbd_stats_note_sub_rebuild_ok();
+    rtdbd_stats_note_caps_reset_ok();
+    s = rtdbd_defer_stats_snapshot();
+    EXPECT_EQ(s.deferred_ops, 1u);
+    EXPECT_EQ(s.callback_reconnect_attempts, 1u);
+    EXPECT_EQ(s.sub_rebuild_ok, 1u);
+    EXPECT_EQ(s.caps_reset_ok, 1u);
+    rtdbd_defer_stats_reset_for_test();
 }

@@ -1597,6 +1597,7 @@ static int op_caps(int fd, rtdbd_ctx_t* cx)
     cx->resp.payload_len = (uint32_t)caps_len;
     if (send_all(fd, &cx->resp, sizeof(cx->resp)) != 0) return 1;
     if (send_all(fd, caps_buf, caps_len) != 0) return 1;
+    if (!cx->conn->session.caps_negotiated) rtdbd_stats_note_caps_reset_ok();
     cx->conn->session.caps_negotiated = true;
     return 0;
 }
@@ -2110,6 +2111,7 @@ static void defer_on_close(void* owner, uint32_t sid, uint32_t arg)
 static void defer_on_rebuild_subs(void* owner, uint32_t sid, uint32_t arg)
 {
     (void)owner; (void)arg;
+    rtdbd_stats_note_callback_reconnect(); /* T4b/P6：callback 实际被尝试执行 */
     /* h-A（s-0 裁决）：RECONNECT/REBUILD_SUBS 的 defer 执行器仍只装空集——
      * 真实订阅恢复已改在「新会话就绪」路径（UDS accept / VSOA rebind），
      * 走订阅快照按稳定 session_id / slot 恢复，不经 defer stale（跨重连会被丢弃）。
@@ -2269,7 +2271,9 @@ static void drain_deferred_actions(void)
     exec.executed     = &g_defer_executed;
     exec.stale        = &g_defer_stale;
     exec.unavailable  = &g_defer_unavailable;
+    uint64_t before = g_defer_executed;
     (void)rtdbd_defer_actions_drain(rtdbd_defer_global(), RTDBD_DEFER_DRAIN_BUDGET, &exec);
+    if (g_defer_executed > before) rtdbd_stats_note_defer_executed();
 }
 
 int main(int argc, char** argv)

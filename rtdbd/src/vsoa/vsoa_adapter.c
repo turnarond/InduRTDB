@@ -424,6 +424,7 @@ static uint16_t vsoa_session_rebind(rtdbd_vsoa_adapter_t *a, vsoa_cli_id_t id,
     }
     (void)rtdbd_sub_snapshot_remove(rb.session_id);
     (void)max_subs; /* install_subs 内部受 RTDBD_SUB_MAX 限，max_subs 由调用方配置 */
+    rtdbd_stats_note_sub_rebuild_ok(); /* T4b/P6：rebind 成功真实计数 */
     return RTDBD_ST_OK;
 }
 
@@ -1043,6 +1044,31 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
         vsoa_sync_handle(a, server, id, hdr, bare, req, req_len, 4);
         return;
     }
+    /* T4b/P6：延迟动作队列诊断只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
+    if (strcmp(bare, "/stats/defer") == 0) {
+        uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
+        uint16_t tun = hdr ? ntohs(hdr->tunid) : 0u;
+        vsoa_payload_t sp;
+        memset(&sp, 0, sizeof(sp));
+        rtdbd_session_t *ss = cli_session(a, id);
+        if (!ss || !ss->cred.cred_ok || ss->role != RTDBD_ROLE_PLC || req_len != 0u) {
+            uint16_t st = (!ss || !ss->cred.cred_ok || ss->role != RTDBD_ROLE_PLC)
+                              ? RTDBD_ST_DENIED : RTDBD_ST_BAD_REQUEST;
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(st), seq, tun, &sp);
+            return;
+        }
+        rtdbd_defer_stats_t raw = rtdbd_defer_stats_snapshot();
+        rtdbd_defer_stats_pod_t pod = {raw.deferred_ops, raw.callback_reconnect_attempts,
+                                       raw.sub_rebuild_ok, raw.caps_reset_ok};
+        memcpy(a->resp, &pod, sizeof(pod));
+        sp.data = (char *)a->resp;
+        sp.data_len = sizeof(pod);
+        (void)vsoa_server_cli_reply(server, id,
+            (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &sp);
+        return;
+    }
+
     /* S4：VSOA NOTIFY 延迟统计只读 URL（仅 PLC 可读；专有区分派、不进 13 表）。 */
     if (strcmp(bare, "/stats/notify") == 0) {
         uint32_t seq = hdr ? ntohl(hdr->seqno) : 0u;
@@ -1350,6 +1376,21 @@ rtdbd_vsoa_adapter_t *rtdbd_vsoa_adapter_create_ex(const rtdbd_vsoa_handler_t *h
             if (!vsoa_server_add_listener(a->server, &u, vsoa_on_cmd, a)) {
                 vsoa_server_close(a->server); free(a); return NULL;
             }
+        }
+    }
+    /* T4b/P6：/stats/defer 只读 listener（专有、不进 13 表）。 */
+    if (a->mode == RTDBD_VSOA_MODE_FULL) {
+        char full[128];
+        int k = snprintf(full, sizeof(full), "%s%s", RTDBD_VSOA_URL_PREFIX, "/stats/defer");
+        if (k <= 0 || (size_t)k >= sizeof(full)) {
+            vsoa_server_close(a->server); free(a); return NULL;
+        }
+        vsoa_url_t u;
+        memset(&u, 0, sizeof(u));
+        u.url = full;
+        u.url_len = strlen(full);
+        if (!vsoa_server_add_listener(a->server, &u, vsoa_on_cmd, a)) {
+            vsoa_server_close(a->server); free(a); return NULL;
         }
     }
     /* S4：VSOA NOTIFY 延迟统计只读 URL listener（专有、不进 13 表）。 */

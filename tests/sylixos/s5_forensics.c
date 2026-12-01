@@ -131,7 +131,6 @@ static void mark_unavailable_all(s5_capture_t *c)
         "terminal_hash", "dict_max_snapshot_match", "nodes_converged",
         "machine_restart_pull_full", "partition_duration_s", "stale_epoch_rejected",
         "rbe_gate_hits", "rbe_gate_misses", "snapshot_done_caps_only",
-        "deferred_ops", "callback_reconnect_attempts", "caps_reset_ok",
         "t3_wall_ms", "t3_rss_sender_kb", "t3_rss_receiver_kb", "t3_frames", "t3_bytes",
         "join_triggers_full", "deny_non_loopback", "subs_restored",
         "epoch_before", "epoch_after"

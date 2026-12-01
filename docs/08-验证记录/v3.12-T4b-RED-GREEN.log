@@ -1,0 +1,10 @@
+=== T4b RED ===
+test_c_vsoa_connector: rtdbd_defer_stats_* 未定义（编译失败）
+=== T4b GREEN ===
+[----------] 1 test from S2b (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+=== GATE ===
+ALL GREEN（证据：build/check-all-20261201-152543.log）

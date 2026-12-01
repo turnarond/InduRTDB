@@ -23,6 +23,22 @@
 extern "C" {
 #endif
 
+/* T4b/P6：延迟动作队列诊断快照（专有只读 URL /stats/defer 的 POD 来源）。
+ * 字段名与 13 号 §11.1 冻结的 P6 权威字段一一对应；不进 lib public 头。 */
+typedef struct {
+    uint64_t deferred_ops;
+    uint64_t callback_reconnect_attempts;
+    uint64_t sub_rebuild_ok;
+    uint64_t caps_reset_ok;
+} rtdbd_defer_stats_t;
+
+rtdbd_defer_stats_t rtdbd_defer_stats_snapshot(void);
+void rtdbd_defer_stats_reset_for_test(void);
+void rtdbd_stats_note_defer_executed(void);
+void rtdbd_stats_note_callback_reconnect(void);
+void rtdbd_stats_note_sub_rebuild_ok(void);
+void rtdbd_stats_note_caps_reset_ok(void);
+
 /* 错误计数分类：rtdbd 内部各类可观测故障的累加点 */
 typedef struct {
     uint64_t n_writes;          /* 成功写次数（do_write 返回 0） */
