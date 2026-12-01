@@ -18,10 +18,19 @@
 
 #include <rtdbd/protocol.h>   /* RTDBD_HEALTH_*：单一事实来源，杜绝数值漂移 */
 #include <indurtdb/indurtdb.h> /* v3.9 T5：自检改走句柄 API，需要 indurtdb_t */
+#include "session/rtdbd_session.h" /* T4c：rtdbd_notify_counters_t（内部 POD，无 SDK 依赖） */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* T4c/P9：NOTIFY 门控诊断的进程级聚合（UDS/VSOA 两前端共享）。
+ * 字段与现有 32B rtdbd_notify_counters_t 一一对应，不新增公开 POD。 */
+rtdbd_notify_counters_t rtdbd_notify_stats_snapshot(void);
+void rtdbd_notify_stats_reset_for_test(void);
+void rtdbd_stats_note_rbe_gate_hit(void);
+void rtdbd_stats_note_rbe_gate_miss(void);
+void rtdbd_stats_note_caps_only_done(void);
 
 /* T4b/P6：延迟动作队列诊断快照（专有只读 URL /stats/defer 的 POD 来源）。
  * 字段名与 13 号 §11.1 冻结的 P6 权威字段一一对应；不进 lib public 头。 */

@@ -14,6 +14,34 @@
 /* 计数器单例：文件域静态，零堆分配 */
 rtdbd_stats_t g_stats;
 
+/* T4c/P9：NOTIFY 门控诊断聚合（UDS/VSOA 共享；不挂连接上下文） */
+static rtdbd_notify_counters_t g_notify_stats;
+
+rtdbd_notify_counters_t rtdbd_notify_stats_snapshot(void)
+{
+    return g_notify_stats;
+}
+
+void rtdbd_notify_stats_reset_for_test(void)
+{
+    memset(&g_notify_stats, 0, sizeof(g_notify_stats));
+}
+
+void rtdbd_stats_note_rbe_gate_hit(void)
+{
+    g_notify_stats.rbe_gate_hits++;
+}
+
+void rtdbd_stats_note_rbe_gate_miss(void)
+{
+    g_notify_stats.rbe_gate_misses++;
+}
+
+void rtdbd_stats_note_caps_only_done(void)
+{
+    g_notify_stats.snapshot_done_caps_only++;
+}
+
 /* T4b/P6：延迟动作诊断计数（进程级、单线程；不挂 rtdbd_ctx_t） */
 static rtdbd_defer_stats_t g_defer_stats;
 

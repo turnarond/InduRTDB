@@ -959,7 +959,10 @@ static void conn_snapshot_pump(rtdbd_conn_t* c, indurtdb_t* h)
     }
 
     if (c->session.snap_active && c->session.snap_next >= c->session.nsubs) {
-        if (c->session.caps_negotiated && !outq_push_done(c, c->session.snap_emitted)) return;
+        if (c->session.caps_negotiated) {
+            if (!outq_push_done(c, c->session.snap_emitted)) return;
+            rtdbd_stats_note_caps_only_done(); /* T4c/P9：UDS caps-only DONE 真生产路径 */
+        }
         c->session.snap_active = false;
     }
 }

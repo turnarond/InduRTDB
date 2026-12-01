@@ -1,0 +1,10 @@
+=== T4c RED ===
+test_c_session: rtdbd_notify_stats_* 未定义（编译失败）
+=== T4c GREEN ===
+[----------] 1 test from Session (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+=== GATE ===
+ALL GREEN（证据：build/check-all-20261201-152913.log）

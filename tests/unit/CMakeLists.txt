@@ -58,7 +58,8 @@ endif()
 if(TARGET test_c_session)
     target_sources(test_c_session PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/src/session/rtdbd_session.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c)
     target_include_directories(test_c_session PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/include
         ${PROJECT_SOURCE_DIR}/rtdbd/src

@@ -15,7 +15,6 @@ import sys
 FORBIDDEN_ON_SITE = {
     "nodes_converged", "terminal_hash", "dict_max_snapshot_match",
     "machine_restart_pull_full", "deny_non_loopback", "join_triggers_full",
-    "rbe_gate_hits", "rbe_gate_misses", "snapshot_done_caps_only",
     "subs_restored", "epoch_before", "epoch_after",
     "partition_duration_s", "stale_epoch_rejected",
 }

@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "rtdbd_session.h"
+#include "stats.h"
 
 #include <cstring>
 
@@ -214,4 +215,29 @@ TEST(DeferQueue, IsDeferredNotImmediate) {
     EXPECT_EQ(q.executed, 1u); // 出队才交付主循环循环尾
     EXPECT_EQ(a.kind, RTDBD_DEFER_CLOSE);
     EXPECT_EQ(a.session_id, 3u);
+}
+
+/* T4c/P9：32B RBE counters 生产埋点 + UDS caps-only 聚合出口。 */
+TEST(Session, NotifyGateCountersAndCapsOnly)
+{
+    rtdbd_notify_counters_t c{};
+    rtdbd_notify_counters_reset(&c);
+    EXPECT_EQ(c.rbe_gate_hits, 0u);
+    rtdbd_notify_counters_record_snapshot_done_caps_only(&c);
+    EXPECT_EQ(c.snapshot_done_caps_only, 1u);
+    rtdbd_notify_counters_t out{};
+    rtdbd_notify_counters_snapshot(&c, &out);
+    EXPECT_EQ(out.snapshot_done_caps_only, 1u);
+    EXPECT_EQ(sizeof(rtdbd_notify_counters_t), 32u);
+
+    rtdbd_notify_stats_reset_for_test();
+    rtdbd_stats_note_rbe_gate_hit();
+    rtdbd_stats_note_rbe_gate_miss();
+    rtdbd_stats_note_caps_only_done();
+    auto s = rtdbd_notify_stats_snapshot();
+    EXPECT_EQ(s.rbe_gate_hits, 1u);
+    EXPECT_EQ(s.rbe_gate_misses, 1u);
+    EXPECT_EQ(s.snapshot_done_caps_only, 1u);
+    EXPECT_EQ(s.peer_notify_leak, 0u); /* 13 号权威：恒 0 */
+    rtdbd_notify_stats_reset_for_test();
 }
