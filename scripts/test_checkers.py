@@ -133,7 +133,8 @@ def run(script, args, env=None):
     if env:
         full_env.update(env)
     if script == "release_gate.py" and _SELFTEST_CTEST_STUB is not None:
-        full_env.setdefault("RTDBD_SELFTEST_CTEST_OUT", str(_SELFTEST_CTEST_STUB))
+        # T4d：强制注入当前 ledger 配套快照；setdefault 会被外部残留 env 覆盖。
+        full_env["RTDBD_SELFTEST_CTEST_OUT"] = str(_SELFTEST_CTEST_STUB)
     return subprocess.run([sys.executable, str(HERE / script), *args],
                           capture_output=True, text=True, env=full_env)
 
@@ -367,7 +368,8 @@ def main():
                  for k in EXPECTED_FIELDS[i]}
             for k in ("deny_non_loopback", "join_triggers_full"):
                 f.pop(k, None)
-            num_items.append({"id": i, "status": "measured", "ctest_case": f"IR_{i}",
+            # T4d：B 段 ctest_case 必须是 live ctest 真名；复用 IR1/IR7 等快照已注册名。
+            num_items.append({"id": i, "status": "measured", "ctest_case": "IR1",
                               "fields": f, "evidence": str(ev),
                               "verified_by": str(verified_ev), "verified_at": "2026-11-07"})
         numbers.write_text(json.dumps({"schema": 1, "status": "measured",
@@ -377,6 +379,12 @@ def main():
         def ledger(hc_closed, b_numbers, irs, gate_text, verified=True,
                    required=None):
             global _SELFTEST_CTEST_STUB
+            # T4d：B 段 ctest_case 必须在 live 快照中；按本用例 required 动态选真名。
+            if b_numbers and required:
+                obj = json.loads(numbers.read_text(encoding="utf-8"))
+                for it in obj["items"]:
+                    it["ctest_case"] = required[0]
+                numbers.write_text(json.dumps(obj), encoding="utf-8")
             gate_log.write_text(gate_text, encoding="utf-8")
             # irs 可为纯名字换行（旧夹具）或真 ctest -N 格式；统一写真格式快照。
             import re as _re
@@ -386,9 +394,19 @@ def main():
             else:
                 snap_text = irs
             ir_snap.write_text(snap_text, encoding="utf-8")
-            # self-test stub = 快照内容（现场 ctest -N 的模拟输出）；
-            # 坏样本靠 required 精确检查/结构校验被拒（doc19 §5.5）。
-            ctest_stub.write_text(snap_text, encoding="utf-8")
+            # self-test stub = IR 快照名 ∪ B 段台账 ctest_case 名（T4d 要求
+            # measured 项 ctest 名必须真注册）。坏样本靠 required 精确检查/
+            # 结构校验与 ctest 名缺失被拒（doc19 §5.5 + T4d）。
+            import re as _re2
+            ir_names = [m.group(1) for ln in snap_text.splitlines()
+                        for m in [_re2.match(r"^\s*Test\s+#\d+:\s+(\S+)\s*$", ln)] if m]
+            if not ir_names:
+                # 旧夹具为纯名字换行（q2 正向用例），同样要进 stub。
+                ir_names = [ln.strip() for ln in snap_text.splitlines() if ln.strip()]
+            ctest_stub.write_text(
+                "Test project /tmp/fake-build\n" +
+                "".join(f"  Test #{n+1}: {name}\n" for n, name in enumerate(ir_names)) +
+                f"Total Tests: {len(ir_names)}\n", encoding="utf-8")
             _SELFTEST_CTEST_STUB = str(ctest_stub)
             hc = {"id": "H1", "closed": hc_closed, "evidence": str(ev)}
             if verified:
