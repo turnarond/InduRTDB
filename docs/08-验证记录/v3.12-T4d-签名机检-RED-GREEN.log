@@ -1,0 +1,11 @@
+=== T4d RED/GREEN 证据 ===
+GREEN: check_release_conditions.py --self-test 20/20 OK
+  [OK] 旧坏样本: 缺一项应 FAIL
+OK: 自证通过 20 项
+
+MUTANT: 关闭独立签 helper 后 B6 自签坏样本 FAIL（可证伪）
+FAIL: 自证未通过（判据被改坏？）
+  [FAIL] B6 带白名单 item 的 verified_by 是自签 → FAIL
+
+RELEASE(current pending ledger)=1 expected
+1

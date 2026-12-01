@@ -4,9 +4,15 @@
 校验 ``docs/08-验证记录/v3.12-B段数字落库.json``：7 项（P3/P6–P11）
 必须全部 ``status == "measured"``，且每项 ``fields`` 必须包含 13 号 §11.1
 冻结的权威字段——缺失字段只有在 ``unavailable_exempt`` 白名单中逐条给出
-权威依据（reason + evidence 真实非空文件）时才豁免；带白名单的 item 其
-``verified_by`` 必须通过 ``check_review_evidence.check(require_second=True)``
-且精确 ``ai-independent``/``independent``（防"白名单 + 自签"假绿）。
+权威依据（reason + evidence 真实非空文件）时才豁免。
+
+**v3.12.1 正式版（T4d）**：所有 ``status == "measured"`` 项，无论是否使用
+豁免，都必须通过 ``check_review_evidence.check(require_second=True)``，且
+``reviewer_type`` 精确 ``ai-independent``、``reviewer_context`` 精确
+``independent``（拒绝 human 自签路径）；``ctest_case`` 必须是现场
+``ctest -N`` 真实注册名（复用 ``release_gate.live_ctest_names``，支持
+``RTDBD_RELEASE_BUILD_DIR`` 覆盖 build 目录，self-test 用
+``RTDBD_SELFTEST_CTEST_OUT`` 注入冻结快照）。非 measured 项不受影响。
 
 ``release_gate.py --conditions`` 调用本模块同样的 ``check()``，使 B 段成为
 发布门的可证伪机械出口。函数签名与返回结构冻结：
@@ -23,6 +29,7 @@ findings 三键 ``{level, field, message}``（release_gate.py:196-199 依赖）�
 """
 import argparse
 import json
+import os
 import re
 import sys
 import tempfile
@@ -63,6 +70,44 @@ def _evidence_file_ok(raw, root):
     except OSError:
         return False
     return bool(text.strip())
+
+
+def _independent_signature_ok(raw, root, field_prefix, findings):
+    """所有 measured 项：强制 ai-independent + independent 二签（T4d）。"""
+    try:
+        from check_review_evidence import check as check_review
+        p = _resolve(raw, root)
+        vf = check_review(str(p), require_second=True)
+        meta_text = p.read_text(encoding="utf-8", errors="replace")
+        rtype = re.search(r"reviewer_type:\s*(\S+)", meta_text)
+        rctx = re.search(r"reviewer_context:\s*(\S+)", meta_text)
+        if vf:
+            findings.append({"level": "FAIL", "field": field_prefix,
+                             "message": f"measured item requires ai-independent second signature: {vf}"})
+        elif not rtype or rtype.group(1) != "ai-independent" or \
+                not rctx or rctx.group(1) != "independent":
+            findings.append({"level": "FAIL", "field": field_prefix,
+                             "message": "measured item requires exact ai-independent/independent"})
+    except (ImportError, OSError, ValueError) as exc:
+        findings.append({"level": "FAIL", "field": field_prefix,
+                         "message": f"second-signature check unavailable: {exc}"})
+
+
+def _ctest_registered_ok(name, root, field_prefix, findings):
+    """measured 项 ctest_case 必须是现场 ctest -N 真实名（T4d）。"""
+    try:
+        from release_gate import live_ctest_names
+        build_dir = os.environ.get("RTDBD_RELEASE_BUILD_DIR", str(Path(root) / "build"))
+        names, err = live_ctest_names(build_dir)
+        if err or names is None:
+            findings.append({"level": "FAIL", "field": field_prefix,
+                             "message": f"ctest -N unavailable: {err}"})
+        elif name not in names:
+            findings.append({"level": "FAIL", "field": field_prefix,
+                             "message": f"ctest_case {name!r} not registered in live ctest -N"})
+    except (ImportError, OSError, ValueError) as exc:
+        findings.append({"level": "FAIL", "field": field_prefix,
+                         "message": f"ctest registration check unavailable: {exc}"})
 
 
 def check(ledger=None, root=None):
@@ -154,30 +199,19 @@ def check(ledger=None, root=None):
             if not _evidence_file_ok(raw, root):
                 findings.append({"level": "FAIL", "field": f"items[{iid}].{key}",
                                  "message": f"missing/empty/non-existent: {raw}"})
-        if used_exempt:
-            vb = item.get("verified_by")
-            try:
-                from check_review_evidence import check as check_review
-                vf = check_review(str(_resolve(vb, root)), require_second=True)
-                meta = _resolve(vb, root).read_text(encoding="utf-8", errors="replace")
-                rtype = re.search(r"reviewer_type:\s*(\S+)", meta)
-                rctx = re.search(r"reviewer_context:\s*(\S+)", meta)
-                if vf:
-                    findings.append({"level": "FAIL", "field": f"items[{iid}].verified_by",
-                                     "message": f"exempt item requires independent second signature: {vf}"})
-                elif not rtype or rtype.group(1) != "ai-independent" or \
-                        not rctx or rctx.group(1) != "independent":
-                    findings.append({"level": "FAIL", "field": f"items[{iid}].verified_by",
-                                     "message": "exempt item requires exact ai-independent/independent"})
-            except (ImportError, OSError, ValueError) as exc:
-                findings.append({"level": "FAIL", "field": f"items[{iid}].verified_by",
-                                 "message": f"second-signature check unavailable: {exc}"})
+        # T4d：所有 measured 项（含无豁免）强制独立签 + 真实 ctest 注册名
+        _independent_signature_ok(item.get("verified_by"), root,
+                                  f"items[{iid}].verified_by", findings)
         if not DATE_RE.match(str(item.get("verified_at") or "")):
             findings.append({"level": "FAIL", "field": f"items[{iid}].verified_at",
                              "message": "must be YYYY-MM-DD"})
-        if not item.get("ctest_case"):
+        ctest_name = item.get("ctest_case")
+        if not ctest_name:
             findings.append({"level": "FAIL", "field": f"items[{iid}].ctest_case",
                              "message": "missing ctest case name"})
+        else:
+            _ctest_registered_ok(str(ctest_name), root,
+                                 f"items[{iid}].ctest_case", findings)
 
     missing = [i for i in EXPECTED_IDS if i not in seen]
     if missing:
@@ -208,6 +242,19 @@ def self_test():
         ev = root / "evidence.md"
         ev.write_text("measured evidence\n", encoding="utf-8")
         sig = independent_sig(root, "independent.md")
+        human_sig = root / "human.md"
+        human_sig.write_text(sig.read_text(encoding="utf-8").replace("ai-independent", "human"), encoding="utf-8")
+        ctx_sig = root / "ctx.md"
+        ctx_sig.write_text(sig.read_text(encoding="utf-8").replace("reviewer_context: independent",
+                                                                   "reviewer_context: self"), encoding="utf-8")
+        # T4d：冻结 ctest -N 快照，覆盖 C_P3/C_P6/.../C_P11 七个用例名
+        ctest_stub = root / "ctest_n.txt"
+        names = [f"C_{i}" for i in EXPECTED_IDS]
+        ctest_stub.write_text(
+            "Test project /tmp/fake\n" +
+            "".join(f"  Test #{n+1}: {name}\n" for n, name in enumerate(names)) +
+            f"Total Tests: {len(names)}\n", encoding="utf-8")
+        os.environ["RTDBD_SELFTEST_CTEST_OUT"] = str(ctest_stub)
         led = root / "ledger.json"
         full = {i: {k: (0 if k in ("callback_reconnect_attempts", "peer_notify_leak") else 1)
                     for k in EXPECTED_FIELDS[i]} for i in EXPECTED_IDS}
@@ -265,6 +312,15 @@ def self_test():
                  lambda it: it[3]["fields"].__setitem__("join_triggers_full", 1))
         bad_case("B6 带白名单 item 的 verified_by 是自签 → FAIL",
                  lambda it: it[2].__setitem__("verified_by", str(ev)))
+        # T4d：无豁免 measured 项的签名/ctest 坏样本
+        bad_case("T4d-B1 无豁免 item 自签 → FAIL",
+                 lambda it: it[0].__setitem__("verified_by", str(ev)), ex=[])
+        bad_case("T4d-B2 human reviewer → FAIL",
+                 lambda it: it[0].__setitem__("verified_by", str(human_sig)), ex=[])
+        bad_case("T4d-B3 reviewer_context 非 independent → FAIL",
+                 lambda it: it[0].__setitem__("verified_by", str(ctx_sig)), ex=[])
+        bad_case("T4d-B4 ctest_case 名不存在 → FAIL",
+                 lambda it: it[0].__setitem__("ctest_case", "C_MISSING"), ex=[])
         bad_case("B7 fields 非 dict → FAIL 且不崩溃",
                  lambda it: it[2].__setitem__("fields", ["bad"]))
 
