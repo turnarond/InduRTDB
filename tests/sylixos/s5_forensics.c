@@ -97,7 +97,9 @@ static bool call_rpc(vsoa_client_t *c, const char *url_str, const void *req,
     u.url = (char *)url_str; u.url_len = strlen(url_str);
     vsoa_payload_t pl; memset(&pl, 0, sizeof(pl));
     pl.data = (void *)req; pl.data_len = len;
-    rpc_reply_t r; memset(&r, 0, sizeof(r));
+    /* SylixOS 小栈修复：reply 体约 4KB，改静态存储；本取证程序单线程同步 RPC，
+     * on_rpc 回填后 call_rpc 立即返回，无并发重入/异步滞留。 */
+    static rpc_reply_t r; memset(&r, 0, sizeof(r));
     struct timespec ts = { RPC_TIMEOUT_SEC, 0 };
     if (!vsoa_client_call(c, VSOA_CLIENT_RPC_METHOD_GET, &u, &pl,
                           on_rpc, &r, &ts)) return false;
@@ -121,7 +123,7 @@ static bool hello(vsoa_client_t *c, const s5_cli_t *s)
     if (n2 >= sizeof(hr.service_id)) n2 = sizeof(hr.service_id) - 1u;
     memcpy(hr.token, s->token, n1);
     memcpy(hr.service_id, s->service_id, n2);
-    rpc_reply_t r;
+    static rpc_reply_t r;
     return call_rpc(c, "/indurtdb/v1/hello", &hr, sizeof(hr), &r) && r.status == 0x80;
 }
 
@@ -172,7 +174,7 @@ static bool collect_digest(vsoa_client_t *plc, char *out_hex, size_t hex_cap, ui
         lr.max = 107u;              /* 满页（max=0 禁用：语义歧义） */
         lr.offset = (uint32_t)offset;
         lr.partition = RTDBD_PARTITION_ALL;
-        rpc_reply_t rr;
+        static rpc_reply_t rr;
         if (!call_rpc(plc, "/indurtdb/v1/point/list", &lr, sizeof(lr), &rr) ||
             rr.status != 0x80 ||
             rr.body_len % sizeof(rtdbd_point_info_t) != 0u) return false;
@@ -184,7 +186,7 @@ static bool collect_digest(vsoa_client_t *plc, char *out_hex, size_t hex_cap, ui
             rtdbd_get_req_t gr;
             memset(&gr, 0, sizeof(gr));
             gr.point_id = infos[i].point_id;
-            rpc_reply_t grr;
+            static rpc_reply_t grr;
             if (!call_rpc(plc, "/indurtdb/v1/point/get", &gr, sizeof(gr), &grr) ||
                 grr.status != 0x80 || grr.body_len < sizeof(rtdbd_get_resp_t)) return false;
             rtdbd_get_resp_t g;
@@ -305,7 +307,7 @@ int main(int argc, char **argv)
     mark_unavailable_all(&cap);
 
     /* S4 /stats/notify body → notify_latency_ns（仅 PLC 可读）。 */
-    rpc_reply_t stats;
+    static rpc_reply_t stats;
     if (call_rpc(plc.c, "/indurtdb/v1/stats/notify", NULL, 0u, &stats) &&
         stats.status == 0x80 && stats.body_len >= sizeof(rtdbd_notify_latency_stats_t)) {
         rtdbd_notify_latency_stats_t st;
@@ -315,7 +317,7 @@ int main(int argc, char **argv)
     }
 
     /* sync_admin /sync/peers/get body → peers 真值（4104B）。 */
-    rpc_reply_t peers;
+    static rpc_reply_t peers;
     static char psum[4096];
     static rtdbd_peers_resp_t initial_peers; /* S5d：保存初始表，f2 尾恢复（非强制空表） */
     static char initial_psum[4096];
@@ -350,7 +352,7 @@ int main(int argc, char **argv)
                 if (n >= sizeof(hr.service_id)) n = sizeof(hr.service_id) - 1u;
                 memcpy(hr.service_id, bad.service_id, n);
             }
-            rpc_reply_t rr;
+            static rpc_reply_t rr;
             bool got = call_rpc(bad.c, "/indurtdb/v1/hello", &hr, sizeof(hr), &rr);
             if (got && rr.status != 0x80)
                 (void)s5_field_set_status(&cap, "deny_bad_token", rr.status, S5_SRC_ON_SITE);
@@ -362,7 +364,7 @@ int main(int argc, char **argv)
         setA.count = 1u;
         (void)snprintf(setA.peers[0].addr, sizeof(setA.peers[0].addr), "127.0.0.1");
         (void)snprintf(setA.peers[0].node_id, sizeof(setA.peers[0].node_id), "s5-loopback-peer");
-        rpc_reply_t sr;
+        static rpc_reply_t sr;
         bool preset_ok = call_rpc(admin.c, "/indurtdb/v1/sync/peers/set",
                                   &setA, sizeof(setA), &sr) && sr.status == 0x80;
         static char s1[4096], s2[4096], s2b[4096];
@@ -384,7 +386,7 @@ int main(int argc, char **argv)
         rtdbd_peers_resp_t selfreq; memset(&selfreq, 0, sizeof(selfreq));
         selfreq.count = 1u;
         memcpy(&selfreq.peers[0], &selfp, sizeof(selfp));
-        rpc_reply_t slfr;
+        static rpc_reply_t slfr;
         if (call_rpc(admin.c, "/indurtdb/v1/sync/peers/set", &selfreq, sizeof(selfreq), &slfr) &&
             slfr.status != 0x80)
             (void)s5_field_set_status(&cap, "reject_self", slfr.status, S5_SRC_ON_SITE);
@@ -392,13 +394,13 @@ int main(int argc, char **argv)
         rtdbd_peers_resp_t inv; memset(&inv, 0, sizeof(inv));
         inv.count = 1u; (void)snprintf(inv.peers[0].addr, sizeof(inv.peers[0].addr), "not-an-ip");
         (void)snprintf(inv.peers[0].node_id, sizeof(inv.peers[0].node_id), "bad");
-        rpc_reply_t ir;
+        static rpc_reply_t ir;
         if (call_rpc(admin.c, "/indurtdb/v1/sync/peers/set", &inv, sizeof(inv), &ir) &&
             ir.status != 0x80)
             (void)s5_field_set_status(&cap, "reject_invalid", ir.status, S5_SRC_ON_SITE);
         rtdbd_peers_resp_t over; memset(&over, 0, sizeof(over));
         over.count = RTDBD_PEER_MAX + 1u;
-        rpc_reply_t orp;
+        static rpc_reply_t orp;
         if (call_rpc(admin.c, "/indurtdb/v1/sync/peers/set", &over, sizeof(over), &orp) &&
             orp.status != 0x80)
             (void)s5_field_set_status(&cap, "reject_over_limit", orp.status, S5_SRC_ON_SITE);
@@ -413,12 +415,12 @@ int main(int argc, char **argv)
         rtdbd_write_req_t w; memset(&w, 0, sizeof(w));
         w.point_id = 5u; w.type = RTDBD_TYPE_INT32;
         int32_t v = 1234; memcpy(&w.value_bits, &v, sizeof(v));
-        rpc_reply_t wr;
+        static rpc_reply_t wr;
         if (call_rpc(plc.c, "/indurtdb/v1/point/write", &w, sizeof(w), &wr) && wr.status == 0x80)
             (void)s5_field_set_u64(&cap, "writes", 1u, S5_SRC_ON_SITE);
         /* deny_peer_write：loopback 预置后 sync_peer hello 应成功、写应 DENIED。 */
         if (preset_ok && hello(peer.c, &peer)) {
-            rpc_reply_t pr;
+            static rpc_reply_t pr;
             if (call_rpc(peer.c, "/indurtdb/v1/point/write", &w, sizeof(w), &pr) && pr.status != 0x80)
                 (void)s5_field_set_status(&cap, "deny_peer_write", pr.status, S5_SRC_ON_SITE);
             else
@@ -430,7 +432,7 @@ int main(int argc, char **argv)
         }
         /* 恢复初始表（非强制空表）+ get 回读摘要校验；取证窗口闭环。 */
         if (initial_ok) {
-            rpc_reply_t rr;
+            static rpc_reply_t rr;
             if (call_rpc(admin.c, "/indurtdb/v1/sync/peers/set",
                          &initial_peers, sizeof(initial_peers), &rr) && rr.status == 0x80) {
                 static char restored[4096];
@@ -467,7 +469,7 @@ int main(int argc, char **argv)
         w.type = RTDBD_TYPE_INT32;
         int32_t v = (int32_t)atoi(argv[15]);
         memcpy(&w.value_bits, &v, sizeof(v));
-        rpc_reply_t wr;
+        static rpc_reply_t wr;
         bool ok = call_rpc(plc.c, "/indurtdb/v1/point/write", &w, sizeof(w), &wr) &&
                   wr.status == 0x80u;
         printf("[S5-write] point=%u value=%d status=0x%02x %s\n",
@@ -476,7 +478,7 @@ int main(int argc, char **argv)
         rtdbd_get_req_t gr;
         memset(&gr, 0, sizeof(gr));
         gr.point_id = w.point_id;
-        rpc_reply_t grr;
+        static rpc_reply_t grr;
         bool read_ok = call_rpc(plc.c, "/indurtdb/v1/point/get", &gr, sizeof(gr), &grr) &&
                        grr.status == 0x80u && grr.body_len >= sizeof(rtdbd_get_resp_t);
         int32_t read_back = -1;

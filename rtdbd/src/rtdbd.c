@@ -2520,7 +2520,7 @@ int main(int argc, char** argv)
     signal(SIGTERM, on_signal);
     signal(SIGUSR1, on_signal);   /* v3.7 B1：请求 dump 运行统计 */
 
-    irt_policy_t policy;
+    static irt_policy_t policy;
     irt_policy_init(&policy);
     if (policy_path) {
         uint32_t pline = 0;
@@ -2554,12 +2554,12 @@ int main(int argc, char** argv)
         }
     }
 
-    irt_audit_t audit;
+    static irt_audit_t audit;
     irt_audit_init(&audit);
 
     /* ---- v3.9 T5：解析分区白名单/别名（与点位同文件的 `points:` 之前键）。
      * 与 policy / 点位段同一 fail-fast 约定：格式错误 → exit 2（保留段）。 ---- */
-    rtdbd_conf_t conf;
+    static rtdbd_conf_t conf;
     if (config_path) {
         uint32_t cline = 0;
         if (rtdbd_conf_load(&conf, config_path, &cline) != 0) {
@@ -2728,7 +2728,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    struct sockaddr_un addr;
+    static struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
@@ -2760,7 +2760,7 @@ int main(int argc, char** argv)
      * 本阶段只提供「双栈可达 + 单线程统一 poll」，不默认放行写。 */
 #ifdef INDURTDB_ENABLE_VSOA
     if (g_vsoa_enabled) {
-        rtdbd_vsoa_handler_t vh;
+        static rtdbd_vsoa_handler_t vh;
         vh.handle = vsoa_main_handler;
         vh.ctx    = NULL;
         g_vsoa = rtdbd_vsoa_adapter_create(&vh);
@@ -2768,7 +2768,7 @@ int main(int argc, char** argv)
             fprintf(stderr, "rtdbd: failed to create VSOA adapter\n");
             return RTDBD_EXIT_ERROR;
         }
-        rtdbd_dispatch_cfg_t vcfg;
+        static rtdbd_dispatch_cfg_t vcfg;
         memset(&vcfg, 0, sizeof(vcfg));
         vcfg.max_clients          = g_max_clients;
         vcfg.initial_clients      = g_initial_clients;
