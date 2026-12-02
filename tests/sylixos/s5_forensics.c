@@ -238,7 +238,7 @@ static bool collect_sync_hello(vsoa_client_t *c, char *out_hex, size_t hex_cap,
     rtdbd_sync_hello_req_t rq;
     memset(&rq, 0, sizeof(rq));
     rq.epoch = 0u;
-    rpc_reply_t r;
+    static rpc_reply_t r;
     if (!call_rpc(c, "/indurtdb/v1/sync/hello", &rq, sizeof(rq), &r) || r.status != 0x80u ||
         r.body_len != sizeof(rtdbd_sync_hello_resp_t)) return false;
     rtdbd_sync_hello_resp_t h;
@@ -256,7 +256,7 @@ static bool collect_sync_hello(vsoa_client_t *c, char *out_hex, size_t hex_cap,
 
 static bool peers_digest(vsoa_client_t *admin, char *out, size_t cap)
 {
-    rpc_reply_t r;
+    static rpc_reply_t r;
     if (!call_rpc(admin, "/indurtdb/v1/sync/peers/get", NULL, 0u, &r) ||
         r.status != 0x80) return false;
     return peers_summary(r.body, r.body_len, out, cap);

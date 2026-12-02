@@ -65,11 +65,12 @@ def self_test():
             p.write_text("int main(void) { return 0; }\n", encoding="utf-8")
         cases.append(("clean sources accepted", check(root)["ok"] is True))
         bad = root / "tests/sylixos/s5_forensics.c"
-        bad.write_text("int main(void) { rpc_reply_t r; return 0; }\n", encoding="utf-8")
+        bad2 = root / "rtdbd/src/rtdbd.c"
+        bad.write_text("int main(void) {\n    rpc_reply_t r;\n    return 0;\n}\n", encoding="utf-8")
+        bad2.write_text("int main(void) { return 0; }\n", encoding="utf-8")
         cases.append(("bad s5 local rejected", check(root)["ok"] is False))
         bad.write_text("int main(void) { return 0; }\n", encoding="utf-8")
-        bad2 = root / "rtdbd/src/rtdbd.c"
-        bad2.write_text("int main(void) { irt_audit_t audit; return 0; }\n", encoding="utf-8")
+        bad2.write_text("int main(void) {\n    irt_audit_t audit;\n    return 0;\n}\n", encoding="utf-8")
         cases.append(("bad rtdbd local rejected", check(root)["ok"] is False))
     for name, ok in cases:
         print(f"  [{'OK' if ok else 'FAIL'}] {name}")
