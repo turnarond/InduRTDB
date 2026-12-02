@@ -247,13 +247,21 @@ rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, u
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
         addr.sin_port = htons(RTDBD_CONNECTOR_DEF_PORT);
-        if (inet_pton(AF_INET, peers[i].addr, &addr.sin_addr) != 1u) { rtdbd_connector_destroy(c); return NULL; }
-        c->clients[i] = vsoa_client_create(NULL, NULL);
-        if (!c->clients[i]) { rtdbd_connector_destroy(c); return NULL; }
-        if (!vsoa_client_connect(c->clients[i], (const struct sockaddr *)&addr, sizeof(addr),
-                                 NULL, NULL, NULL, 0u)) { rtdbd_connector_destroy(c); return NULL; }
+        if (inet_pton(AF_INET, peers[i].addr, &addr.sin_addr) != 1u) continue;
+        struct timespec connect_timeout = { 3, 0 };
+        char connect_info[256] = {0};
+        vsoa_client_t *cli = vsoa_client_create(NULL, NULL);
+        if (!cli) continue;
+        if (!vsoa_client_connect(cli, (const struct sockaddr *)&addr, sizeof(addr),
+                                 &connect_timeout, NULL, connect_info, sizeof(connect_info))) {
+            fprintf(stderr, "rtdbd connector: skip %s:%u (%s)\n",
+                    peers[i].addr, (unsigned)RTDBD_CONNECTOR_DEF_PORT, connect_info);
+            vsoa_client_close(cli);
+            continue;
+        }
+        c->clients[c->n] = cli;
         /* S2b：主动发通用 hello（同步 token 鉴权；失败不致命，主循环可重试）。 */
-        (void)connector_send_hello(c, i, token, service_id);
+        (void)connector_send_hello(c, c->n, token, service_id);
         ++c->n;
     }
     return c;

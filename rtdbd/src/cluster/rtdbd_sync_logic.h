@@ -39,6 +39,10 @@ uint32_t rtdbd_sync_page_count(uint32_t n_points, uint32_t page_capacity);
 bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
                        uint64_t winner_epoch, bool winner_is_self);
 
+/* F3b 恢复窗口：通用 hello 已通但 peer_state 尚未 valid 时，必须先补发
+ * /sync/hello 建立候选，再进入 pull_decide；否则早退会导致永久不拉。 */
+bool rtdbd_sync_hello_needed(bool hello_ok, bool peer_state_valid);
+
 /* WAIT ack 阈值：peer_epochs 中 >= min_epoch 的个数即 acks；ok=(acks>=required)。
  * 超时不回滚由 adapter pump 处理（本函数不阻塞、不做超时）。 */
 void rtdbd_sync_wait_eval(const uint64_t *peer_epochs, uint32_t n_peers,

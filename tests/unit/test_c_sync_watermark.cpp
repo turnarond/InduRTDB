@@ -112,3 +112,12 @@ TEST(SyncWatermark, PageCount)
     EXPECT_EQ(rtdbd_sync_page_count(126, 63), 2u);
     EXPECT_EQ(rtdbd_sync_page_count(127, 63), 3u);
 }
+
+/* F3b 恢复窗口：peer_state 未 valid 时须先补发 hello，不能先判据早退。 */
+TEST(SyncWatermark, HelloNeededBeforePullDecision)
+{
+    EXPECT_TRUE(rtdbd_sync_hello_needed(true, false));   /* hello 已通、状态未建立 → 补发 */
+    EXPECT_FALSE(rtdbd_sync_hello_needed(false, false)); /* 通用 hello 未通 → 不补发 */
+    EXPECT_FALSE(rtdbd_sync_hello_needed(true, true));   /* 状态已 valid → 不补发 */
+    EXPECT_FALSE(rtdbd_sync_hello_needed(false, true));  /* 异常组合 → 不补发 */
+}

@@ -2211,6 +2211,21 @@ static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
 static void rtdbd_p10p11_sync_tick(void)
 {
     if (!g_connector || !g_vsoa) return;
+    /* F3b 恢复窗口：先补发 hello 建立候选，再判据/拉取。
+     * 旧顺序在 pull_decide 早退后才补发，peer_state 未 valid 时永远到不了补发。 */
+    for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
+        const rtdbd_peer_digest_t *st = rtdbd_connector_peer_state(g_connector, i);
+        if (rtdbd_sync_hello_needed(rtdbd_connector_hello_ok(g_connector, i),
+                                    st && st->valid))
+            (void)rtdbd_connector_send_sync_hello(g_connector, i);
+    }
+
+    uint32_t hello_count = 0u, valid_count = 0u;
+    for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
+        const rtdbd_peer_digest_t *st0 = rtdbd_connector_peer_state(g_connector, i);
+        if (rtdbd_connector_hello_ok(g_connector, i)) hello_count++;
+        if (st0 && st0->valid) valid_count++;
+    }
     rtdbd_peer_digest_t passive[8] = {}, active[8] = {};
     uint32_t np = rtdbd_vsoa_adapter_peer_digests(g_vsoa, passive, 8u);
     if (g_vsoa_peer) np += rtdbd_vsoa_adapter_peer_digests(g_vsoa_peer, passive + np, 8u - np);
@@ -2227,19 +2242,18 @@ static void rtdbd_p10p11_sync_tick(void)
     if (!rtdbd_select_source(cands, nc, &res, NULL)) return;
     /* 两门 + 非本机（纯判据函数可单测可证伪）：门1 known_max>current 防御观察点遗漏，
      * 门2 winner>current 主判据；不得化简为 winner<=known_max（会重新堵死拉取）。 */
-    if (!rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
-                           res.winner_epoch, strcmp(res.winner_node_id, self) == 0)) return;
-    /* 首轮：对未发 sync hello 的 peer 发起（回包在后续 tick 进候选）。 */
-    for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
-        if (rtdbd_connector_hello_ok(g_connector, i) &&
-            !rtdbd_connector_peer_state(g_connector, i)->valid)
-            (void)rtdbd_connector_send_sync_hello(g_connector, i);
-    }
+    const bool decide = rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
+                                          res.winner_epoch, strcmp(res.winner_node_id, self) == 0);
+    rtdbd_sync_stats_update(rtdbd_epoch_current(), rtdbd_epoch_known_max(),
+                            hello_count, valid_count, decide, false);
+    if (!decide) return;
     /* 主动拉全量：找 winner 对应 peer，发 page 0（多页由回调内 apply_absorb 重组）。 */
     for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
         const rtdbd_peer_digest_t *st = rtdbd_connector_peer_state(g_connector, i);
         if (st && st->valid && strcmp(st->node_id, res.winner_node_id) == 0) {
             (void)rtdbd_connector_pull_full(g_connector, i, 0u);
+            rtdbd_sync_stats_update(rtdbd_epoch_current(), rtdbd_epoch_known_max(),
+                                    hello_count, valid_count, true, true);
             break;
         }
     }
@@ -2803,10 +2817,13 @@ int main(int argc, char** argv)
                 fclose(pf);
                 rtdbd_connector_peer_t peers[8] = {};
                 uint32_t np = rtdbd_connector_parse_peers(peers_text, got, peers, 8u, g_vsoa_bind);
+                fprintf(stderr, "rtdbd connector: parsed %u peers from %s\n", (unsigned)np, peers_file_path);
                 if (np > 0u) {
                     g_connector = rtdbd_connector_create(peers, np,
                                                          g_peer_token, g_peer_service);
+                    fprintf(stderr, "rtdbd connector: create %s\n", g_connector ? "OK" : "FAIL");
                     if (g_connector) rtdbd_connector_set_pull_apply(rtdbd_pull_apply_cb, NULL);
+                    rtdbd_sync_stats_set_connector_n(g_connector ? rtdbd_connector_n(g_connector) : 0u);
                 }
             }
         }

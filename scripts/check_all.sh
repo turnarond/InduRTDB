@@ -108,7 +108,8 @@ run_stage self_test bash -c "python3 scripts/test_checkers.py \
   && python3 scripts/check_api_count.py --self-test \
   && python3 scripts/check_release_conditions.py --self-test \
   && python3 scripts/check_t1t2_bench.py --self-test \
-  && python3 scripts/check_stack_frames.py --self-test" || exit 1
+  && python3 scripts/check_stack_frames.py --self-test \
+  && python3 scripts/aggregate_p10p11.py --self-test" || exit 1
 
 # 0.7 架构分层方向（机制 C）
 run_stage arch_layers python3 scripts/check_arch_layers.py || exit 1
@@ -118,6 +119,9 @@ run_stage dispatch_boundary python3 scripts/check_dispatch_boundary.py || exit 1
 
 # 0.7b-2 SylixOS main 大栈帧守卫（防止 rtdbd/s5 现场无输出回归）
 run_stage stack_frames python3 scripts/check_stack_frames.py || exit 1
+
+# 0.7b-3 P10 主机侧派生真值守卫（坏样本 self-test 已在 0.6 自证）
+run_stage p10_derived python3 scripts/aggregate_p10p11.py --self-test || exit 1
 
 # 0.7c T1/T2 本机实测框架（方案 B 载体，机制 B 可证伪门禁）
 # 正常模式：编译运行 bench.c 自解析 P99 ≤ 10μs 回归守卫（见 check_t1t2_bench.py）。

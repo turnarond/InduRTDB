@@ -15,6 +15,23 @@
 rtdbd_stats_t g_stats;
 
 const char *rtdbd_stats_snapshot_url(void) { return "/stats/snapshot"; }
+const char *rtdbd_sync_stats_url(void) { return "/stats/sync"; }
+static rtdbd_sync_stats_t g_sync_stats;
+
+rtdbd_sync_stats_t rtdbd_sync_stats_snapshot(void) { return g_sync_stats; }
+
+void rtdbd_sync_stats_update(uint64_t current, uint64_t known_max,
+                             uint32_t hello_count, uint32_t valid_count,
+                             bool decide_true, bool pull_sent)
+{
+    g_sync_stats.current_epoch = current;
+    g_sync_stats.known_max_epoch = known_max;
+    g_sync_stats.hello_count = hello_count;
+    g_sync_stats.peer_state_valid_count = valid_count;
+    if (decide_true) g_sync_stats.pull_decide_true_count++;
+    if (pull_sent) g_sync_stats.pull_full_sent_count++;
+}
+void rtdbd_sync_stats_set_connector_n(uint32_t n) { g_sync_stats.connector_n = n; }
 const char *rtdbd_stats_defer_url(void) { return "/stats/defer"; }
 const char *rtdbd_stats_notify_gate_url(void) { return "/stats/notify-gate"; }
 

@@ -61,6 +61,11 @@ void rtdbd_sync_wait_eval(const uint64_t *peer_epochs, uint32_t n_peers,
     if (ok) *ok = (a >= required_acks);
 }
 
+bool rtdbd_sync_hello_needed(bool hello_ok, bool peer_state_valid)
+{
+    return hello_ok && !peer_state_valid;
+}
+
 bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
                        uint64_t winner_epoch, bool winner_is_self)
 {

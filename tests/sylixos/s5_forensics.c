@@ -13,6 +13,8 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#include <inttypes.h>
+#include "osal/irt_osal.h"
 
 #include <arpa/inet.h>
 #include <vsoa_client.h>
@@ -161,9 +163,11 @@ static bool peers_summary(const uint8_t *body, size_t len, char *out, size_t cap
 
 /* S5c：现场点集采集 + S1 digest 独立重算。
  * 返回 true 且 out_hex/out_n 有效；失败一律 false（调用方写 unavailable）。 */
-static bool collect_digest(vsoa_client_t *plc, char *out_hex, size_t hex_cap, uint32_t *out_n)
+static bool collect_digest(vsoa_client_t *plc, char *out_hex, size_t hex_cap, uint32_t *out_n,
+                           uint32_t *out_ids, int32_t *out_values, uint32_t cap_ids)
 {
     static indurtdb_point_t pts[S5_DIGEST_MAX_POINTS];
+    static uint32_t pt_ids[S5_DIGEST_MAX_POINTS];
     uint32_t n = 0u;
     uint64_t offset = 0u;
     bool done = false;
@@ -192,6 +196,7 @@ static bool collect_digest(vsoa_client_t *plc, char *out_hex, size_t hex_cap, ui
             rtdbd_get_resp_t g;
             memcpy(&g, grr.body, sizeof(g));
             if (g.type != infos[i].type || g.point_id != infos[i].point_id) return false; /* TOCTOU */
+            pt_ids[n] = infos[i].point_id;
             indurtdb_point_t *p = &pts[n++];
             memset(p, 0, sizeof(*p));
             memcpy(p->name, infos[i].name, sizeof(p->name));
@@ -227,6 +232,15 @@ static bool collect_digest(vsoa_client_t *plc, char *out_hex, size_t hex_cap, ui
     int k = snprintf(out_hex, hex_cap, "\"%s\"", dig.hex);
     if (k <= 0 || (size_t)k >= hex_cap) return false;
     *out_n = n;
+    if (out_ids && out_values) {
+        uint32_t keep = n < cap_ids ? n : cap_ids;
+        for (uint32_t i = 0u; i < keep; ++i) {
+            out_ids[i] = pt_ids[i]; out_values[i] = 0;
+            if (pts[i].type == INDURTDB_TYPE_INT32) {
+                memcpy(&out_values[i], &pts[i].value, sizeof(out_values[i]));
+            }
+        }
+    }
     return true;
 }
 
@@ -447,7 +461,7 @@ int main(int argc, char **argv)
         /* S5c：现场点集 → S1 digest 独立重算；失败一律 unavailable+reason（不写假值）。 */
         static char dig_hex[160];
         uint32_t dig_n = 0u;
-        if (collect_digest(plc.c, dig_hex, sizeof(dig_hex), &dig_n)) {
+        if (collect_digest(plc.c, dig_hex, sizeof(dig_hex), &dig_n, NULL, NULL, 0u)) {
             (void)s5_field_set_on_site(&cap, "digest", dig_hex);
             (void)s5_field_set_u64(&cap, "digest_n_points", (uint64_t)dig_n, S5_SRC_ON_SITE);
         } else {
@@ -491,12 +505,59 @@ int main(int argc, char **argv)
                (unsigned)w.point_id, (int)v, (int)read_back,
                read_ok && read_back == v ? "YES" : "NO");
         bool coherent = ok && read_ok && read_back == v;
+
+        /* P10 机器 marker：由 write 模式自动生成，不经人工编辑；
+         * 记录节点/点/值/双 RPC 状态与摘要，供主机侧派生器机检 on-site-write。 */
+        if (coherent) {
+            s5_capture_t mk;
+            char val[64], buf[8192];
+            s5_capture_init(&mk);
+            strncpy(mk.mode, "pointset-write", sizeof(mk.mode) - 1u);
+            strncpy(mk.node_id, argv[11], sizeof(mk.node_id) - 1u);
+            snprintf(val, sizeof(val), "\"P10-WRITE-%llu-%u\"",
+                     (unsigned long long)irt_time_realtime_ns(), (unsigned)w.point_id);
+            (void)s5_field_set_on_site(&mk, "marker_id", val);
+            (void)s5_field_set_on_site(&mk, "partition_id", "\"P10-ARM32\"");
+            (void)s5_field_set_on_site(&mk, "phase", "\"after_partition_before_recovery\"");
+            (void)s5_field_set_on_site(&mk, "instance", argv[11][0] ? "\"s5\"" : "\"\"");
+            (void)s5_field_set_u64(&mk, "point_id", w.point_id, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&mk, "expected_value", (uint64_t)(int64_t)v, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&mk, "write_rpc_status", wr.status, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&mk, "readback_rpc_status", grr.status, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&mk, "readback_rpc_value", (uint64_t)(int64_t)read_back, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&mk, "match", 1u, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&mk, "observed_at_ns", irt_time_realtime_ns(), S5_SRC_ON_SITE);
+            (void)s5_field_set_on_site(&mk, "generator", "\"s5_forensics-write\"");
+            (void)s5_field_set_on_site(&mk, "tool_version", "\"v3.12\"");
+            if (s5_capture_validate(&mk) && s5_capture_emit_json(&mk, buf, sizeof(buf))) {
+                FILE *mf = fopen(out_path, "w");
+                if (mf) { fputs(buf, mf); fclose(mf); printf("[S5-write] marker=%s\n", out_path); }
+            }
+        }
         printf("S5_RESULT: %s\n", coherent ? "PASS" : "FAIL");
         return coherent ? 0 : 1;
+    } else if (strcmp(mode, "syncstats") == 0) {
+        static rpc_reply_t sr;
+        if (call_rpc(plc.c, "/indurtdb/v1/stats/sync", NULL, 0u, &sr) &&
+            sr.status == 0x80 && sr.body_len >= sizeof(rtdbd_sync_stats_pod_t)) {
+            rtdbd_sync_stats_pod_t st;
+            memcpy(&st, sr.body, sizeof(st));
+            (void)s5_field_set_u64(&cap, "sync_current_epoch", st.current_epoch, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_known_max_epoch", st.known_max_epoch, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_hello_count", st.hello_count, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_peer_state_valid_count", st.peer_state_valid_count, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_pull_decide_true_count", st.pull_decide_true_count, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_pull_full_sent_count", st.pull_full_sent_count, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_connector_n", st.connector_n, S5_SRC_ON_SITE);
+        } else {
+            (void)s5_field_set_unavailable(&cap, "sync_current_epoch", "/stats/sync 采集失败");
+        }
     } else if (strcmp(mode, "p10") == 0) {
         /* S2c 双源采集：源 A=sync_peer 身份连 peer server（18998/管理IP）取 /sync/hello；
          * 源 B=PLC 身份连 admin loopback（18999）取点集独立重算。两身份/两 server 分离。 */
         static char a_hex[160], b_hex[160], a_node[64];
+        static uint32_t b_ids[S5_DIGEST_MAX_POINTS];
+        static int32_t b_vals[S5_DIGEST_MAX_POINTS];
         uint32_t a_n = 0u, b_n = 0u;
         uint64_t a_epoch = 0u;
         uint16_t peer_port = argc > 12 ? (uint16_t)atoi(argv[12]) : 18998u;
@@ -509,7 +570,7 @@ int main(int argc, char **argv)
         bool a_ok = acli.c && hello(acli.c, &acli) &&
                     collect_sync_hello(acli.c, a_hex, sizeof(a_hex), &a_n, &a_epoch,
                                        a_node, sizeof(a_node));
-        bool b_ok = collect_digest(plc.c, b_hex, sizeof(b_hex), &b_n);
+        bool b_ok = collect_digest(plc.c, b_hex, sizeof(b_hex), &b_n, b_ids, b_vals, S5_DIGEST_MAX_POINTS);
         if (acli.c) vsoa_client_close(acli.c);
         static char a_hex_json[192], a_node_json[96], b_hex_json[192];
         (void)snprintf(a_hex_json, sizeof(a_hex_json), "\"%s\"", a_hex);
@@ -523,6 +584,40 @@ int main(int argc, char **argv)
             (void)s5_field_set_u64(&cap, "sync_hello_epoch", a_epoch, S5_SRC_ON_SITE);
         } else {
             (void)s5_field_set_unavailable(&cap, "digest_source_a", "/sync/hello 采集失败");
+        }
+        {
+            char js[4096];
+            size_t used = 0u;
+            int k = snprintf(js, sizeof(js), "[");
+            if (k > 0 && (size_t)k < sizeof(js)) used = (size_t)k;
+            for (uint32_t i = 0u; b_ok && i < b_n && used + 32u < sizeof(js); ++i) {
+                k = snprintf(js + used, sizeof(js) - used, "%s%u", i ? "," : "", b_ids[i]);
+                if (k <= 0 || (size_t)k >= sizeof(js) - used) break;
+                used += (size_t)k;
+            }
+            k = snprintf(js + used, sizeof(js) - used, "]");
+            if (b_ok && k > 0 && (size_t)k < sizeof(js) - used)
+                (void)s5_field_set_on_site(&cap, "pointset_ids", js);
+            used = 0u;
+            k = snprintf(js, sizeof(js), "[");
+            if (k > 0 && (size_t)k < sizeof(js)) used = (size_t)k;
+            for (uint32_t i = 0u; b_ok && i < b_n && used + 32u < sizeof(js); ++i) {
+                k = snprintf(js + used, sizeof(js) - used, "%s%d", i ? "," : "", b_vals[i]);
+                if (k <= 0 || (size_t)k >= sizeof(js) - used) break;
+                used += (size_t)k;
+            }
+            k = snprintf(js + used, sizeof(js) - used, "]");
+            if (b_ok && k > 0 && (size_t)k < sizeof(js) - used)
+                (void)s5_field_set_on_site(&cap, "pointset_values", js);
+        }
+        (void)s5_field_set_u64(&cap, "observed_at_ns", irt_time_realtime_ns(), S5_SRC_ON_SITE);
+        {
+            char prov[192];
+            snprintf(prov, sizeof(prov), "\"/sync/hello@sync_peer@%s:%u\"",
+                     peer_addr ? peer_addr : "127.0.0.1", (unsigned)peer_port);
+            (void)s5_field_set_on_site(&cap, "digest_a_provenance", prov);
+            (void)s5_field_set_on_site(&cap, "digest_b_provenance",
+                                       "\"/point/list+get@plc@127.0.0.1:18999\"");
         }
         if (b_ok) {
             (void)s5_field_set_on_site(&cap, "digest_source_b", b_hex_json);
