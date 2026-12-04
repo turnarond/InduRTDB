@@ -1,6 +1,6 @@
 # InduRTDB — Industrial Real-Time Database
 
-> **当前版本 v3.12.1（同步链路边界版 `v3.12.1-fence`）**：延续 fence 口径——以已实现功能为边界发布、非生产可用版；发布门 FAIL 7、对外口径"未验证、不支持生产部署"。已合入 `main`/`release/v3.12` 并推送；上一边界版 `v3.12.0-fence` 保持 `d6e2a0c` 不动。详见 [`交付说明-v3.12.1`](./docs/交付说明-v3.12.1.md) 与 [`CHANGELOG`](./CHANGELOG.md)。
+> **当前版本 v3.12.1（正式版 `v3.12.1`）**：B 段 P3/P6/P7/P8/P9/P10/P11 七项均按现场机器证据置 `measured`，发布门归零（`release_gate.py --conditions` FAIL=0）；`check_all.sh` ALL GREEN、OFF ctest 80/80、API 117。已合入 `main`/`release/v3.12`；正式 tag 与推送状态见 [`CHANGELOG`](./CHANGELOG.md)。历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。详见 [`交付说明-v3.12.1`](./docs/交付说明-v3.12.1.md)。
 
 **纯 C11 实现** 的工业实时数据库,面向边缘控制的超低延迟、多进程共享内存数据中枢。
 

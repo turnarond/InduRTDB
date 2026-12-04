@@ -59,7 +59,7 @@
       "IR4_NetworkPartition",
       "IR5_StaleEpoch"
     ],
-    "full_gate_log": "build/check-all-20261204-142823.log",
+    "full_gate_log": "build/check-all-20261204-173122.log",
     "note": "B 段 7 项现场证据已归档；ir_snapshot 为当前 ctest -N（80 项），IR_BUILD_DIRS 同时校验 build/build-hc；required_irs 使用现场真实注册名。full_gate_log 为 P3 RSS 增量与时间窗坏样本整改后的全量门禁日志，含 p3_evidence 与 canary 且 ALL GREEN。"
   }
 }
