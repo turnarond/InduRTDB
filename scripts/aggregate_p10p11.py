@@ -50,6 +50,11 @@ def fval(obj, key):
     return v
 
 
+def fbool(obj, key):
+    v = fval(obj, key)
+    return v is True or v == 1
+
+
 def fsrc(obj, key):
     ent = field(obj, key)
     return ent.get("_source") if ent else None
@@ -124,7 +129,7 @@ def aggregate(p10_paths, marker_paths):
         if obj.get("mode") != "pointset-write" or mnode not in seen_nodes:
             _add(failures, f"marker {path}: bad mode/node_id")
             continue
-        if fval(obj, "match") is not True:
+        if not fbool(obj, "match"):
             _add(failures, f"marker {path}: write/readback mismatch")
         if fval(obj, "phase") != "after_partition_before_recovery":
             _add(failures, f"marker {path}: bad phase")

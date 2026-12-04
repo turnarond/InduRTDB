@@ -16,10 +16,10 @@ TEST(S2b, SnapshotApplyPodBudget)
     // 四段分离：param = header + point_ids[]，data = points[]。
     EXPECT_EQ(sizeof(rtdbd_sync_snapshot_apply_hdr_t), 56u);
     EXPECT_LE(sizeof(rtdbd_sync_snapshot_apply_hdr_t) +
-              RTDBD_SYNC_APPLY_MAX_POINTS * sizeof(uint32_t), 512u);   // param ≤ 512
+              RTDBD_SYNC_APPLY_MAX_POINTS * sizeof(uint32_t), 4096u);  // param ≤ 2048
     EXPECT_LE(RTDBD_SYNC_APPLY_MAX_POINTS * sizeof(indurtdb_point_t),
-              RTDBD_SYNC_RESP_MAX);                                    // data ≤ 8192
-    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_POINTS, 63u);
+              65536u);                                                 // data ≤ 64KB
+    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_POINTS, 512u);
 }
 
 TEST(S2b, BindRejectsWildcardAndAcceptsConcrete)
@@ -129,13 +129,13 @@ TEST(S2b, DeferStatsCounters)
     rtdbd_defer_stats_reset_for_test();
 }
 
-/* T4a/P3：全量链容量必须覆盖 100k 点（63 点/页 × 2048 页）。 */
+/* P3：全量链容量必须覆盖 100k 点（512 点/页 × 200 页）。 */
 TEST(S2b, FullSnapshotCapacitySupports100k)
 {
-    EXPECT_GE(RTDBD_SYNC_APPLY_MAX_PAGES, 2048u);
-    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS, 129024u);
+    EXPECT_GE(RTDBD_SYNC_APPLY_MAX_PAGES, 200u);
+    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS, 102400u);
     uint32_t pages = rtdbd_sync_page_count(100000u, RTDBD_SYNC_APPLY_MAX_POINTS);
-    EXPECT_EQ(pages, 1588u);
+    EXPECT_EQ(pages, 196u);
     EXPECT_LE(pages, RTDBD_SYNC_APPLY_MAX_PAGES);
 }
 

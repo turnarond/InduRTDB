@@ -1117,7 +1117,10 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
         rtdbd_sync_stats_pod_t pod = {raw.current_epoch, raw.known_max_epoch,
                                       raw.hello_count, raw.peer_state_valid_count,
                                       raw.pull_decide_true_count, raw.pull_full_sent_count,
-                                      raw.connector_n};
+                                      raw.connector_n, raw.connector_connected_n,
+                                      raw.candidates_n, raw.select_ok,
+                                      raw.winner_epoch, raw.winner_is_self,
+                                      raw.epoch_restored};
         memcpy(a->resp, &pod, sizeof(pod));
         sp.data = (char *)a->resp; sp.data_len = sizeof(pod);
         (void)vsoa_server_cli_reply(server, id,

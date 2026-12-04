@@ -13,6 +13,7 @@
 
 #include "vsoa/vsoa_sync_protocol.h"
 #include "vsoa/vsoa_adapter.h" /* RTDBD_VSOA_URL_PREFIX + POD 定义（无 VSOA SDK 符号，OFF 构建安全） */
+#include "cluster/rtdbd_sync_logic.h"
 #include "cluster/rtdbd_epoch.h" /* epoch 分离：observe_known_max / current */
 #include "stats.h" /* T4a/P3：snapshot_stats 生产埋点 */
 
@@ -87,6 +88,11 @@ struct rtdbd_connector {
     vsoa_client_t *clients[RTDBD_CONNECTOR_MAX_PEERS];
     uint8_t        hello_ok[RTDBD_CONNECTOR_MAX_PEERS]; /* 通用 hello 结果（0/1） */
     rtdbd_peer_digest_t peer_state[RTDBD_CONNECTOR_MAX_PEERS]; /* 主动 /sync/hello 回包投影 */
+    rtdbd_connector_peer_t peers[RTDBD_CONNECTOR_MAX_PEERS]; /* 配置来源（含失败者） */
+    uint64_t       last_attempt_ns[RTDBD_CONNECTOR_MAX_PEERS];
+    uint64_t       last_sync_hello_ns[RTDBD_CONNECTOR_MAX_PEERS];
+    char           token[64];
+    char           service_id[64];
     uint32_t n;
 };
 
@@ -140,6 +146,29 @@ uint32_t rtdbd_connector_n(rtdbd_connector_t *c)
 static rtdbd_connector_pull_apply_fn g_pull_apply_fn = NULL;
 static void *g_pull_apply_ctx = NULL;
 static uint64_t g_pull_start_ns = 0u; /* T4a/P3：本次全量拉取起点（page 0） */
+static bool g_pull_in_flight = false;
+static uint64_t g_pull_epoch = 0u;
+static uint32_t g_pull_next_page = 0u;
+static uint32_t g_pull_total_pages = 0u;
+static uint32_t g_pull_peer_idx = 0u;
+static bool g_pull_page_pending = false;
+static uint32_t g_pull_pages_in_flight = 0u;
+
+bool rtdbd_connector_pull_in_flight(const rtdbd_connector_t *c)
+{ (void)c; return g_pull_in_flight; }
+
+uint64_t rtdbd_connector_pull_epoch(const rtdbd_connector_t *c)
+{ (void)c; return g_pull_epoch; }
+
+uint32_t rtdbd_connector_pull_next_page(const rtdbd_connector_t *c)
+{ (void)c; return g_pull_next_page; }
+
+bool rtdbd_connector_pull_page_pending(const rtdbd_connector_t *c)
+{ (void)c; return g_pull_page_pending; }
+
+bool rtdbd_connector_pull_window_open(const rtdbd_connector_t *c, uint32_t max_pages)
+{ (void)c; return g_pull_pages_in_flight < max_pages; }
+
 
 static uint64_t connector_now_ns(void)
 {
@@ -158,20 +187,44 @@ void rtdbd_connector_set_pull_apply(rtdbd_connector_pull_apply_fn fn, void *ctx)
 static void connector_pull_full_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h, vsoa_payload_t *p)
 {
     (void)c; (void)arg;
-    if (!h || h->status != 0x80u || !p || !p->param || !p->data) return;
+    if (!h || h->status != 0x80u || !p || !p->param || !p->data) {
+        g_pull_in_flight = false; g_pull_page_pending = false; g_pull_pages_in_flight = 0u;
+        g_pull_next_page = 0u; g_pull_total_pages = 0u; g_pull_epoch = 0u; /* 失败后下一轮重试 page 0 */
+        return;
+    }
     const rtdbd_sync_snapshot_apply_hdr_t *hdr =
         (const rtdbd_sync_snapshot_apply_hdr_t *)p->param;
-    if (p->param_len < sizeof(*hdr)) return;
+    if (p->param_len < sizeof(*hdr)) {
+        g_pull_in_flight = false; g_pull_page_pending = false; g_pull_pages_in_flight = 0u;
+        g_pull_next_page = 0u; g_pull_total_pages = 0u; g_pull_epoch = 0u; return;
+    }
     uint32_t n = hdr->n_points;
     if (n == 0u || n > RTDBD_SYNC_APPLY_MAX_POINTS ||
         p->param_len != sizeof(*hdr) + (size_t)n * sizeof(uint32_t) ||
-        p->data_len != (size_t)n * sizeof(indurtdb_point_t)) return;
+        p->data_len != (size_t)n * sizeof(indurtdb_point_t)) {
+        g_pull_in_flight = false; g_pull_page_pending = false; g_pull_pages_in_flight = 0u;
+        g_pull_next_page = 0u; g_pull_total_pages = 0u; g_pull_epoch = 0u; return;
+    }
     const uint32_t *ids = (const uint32_t *)(hdr + 1);
     const indurtdb_point_t *pts = (const indurtdb_point_t *)p->data;
     uint32_t out_n = 0u;
     if (!rtdbd_connector_apply_absorb(hdr->epoch, hdr->node_id, hdr->total_pages,
                                       hdr->page_index, ids, pts, n,
-                                      g_pull_ids, g_pull_pts, &out_n)) return;
+                                      g_pull_ids, g_pull_pts, &out_n)) {
+        g_pull_in_flight = false; g_pull_page_pending = false; g_pull_pages_in_flight = 0u;
+        g_pull_next_page = 0u; g_pull_total_pages = 0u; g_pull_epoch = 0u; return;
+    }
+    if (g_pull_pages_in_flight > 0u) --g_pull_pages_in_flight;
+    g_pull_page_pending = false;
+    if (out_n == 0u) {
+        if (hdr->page_index + 1u > g_pull_next_page)
+            g_pull_next_page = hdr->page_index + 1u;
+        g_pull_total_pages = hdr->total_pages;
+        g_pull_epoch = hdr->epoch;
+        g_pull_in_flight = true;
+        return;
+    }
+    if (g_pull_pages_in_flight == 0u) g_pull_in_flight = false;
     if (out_n > 0u) {
         if (g_pull_start_ns != 0u) {
             uint64_t elapsed = connector_now_ns() - g_pull_start_ns;
@@ -183,19 +236,30 @@ static void connector_pull_full_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h
     }
 }
 
-bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t page_index)
+bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t page_index, uint64_t epoch_hint)
 {
     if (!c || peer_idx >= c->n || !c->clients[peer_idx]) return false;
     rtdbd_sync_snapshot_req_t rq;
     memset(&rq, 0, sizeof(rq));
     rq.page_index = page_index;
     rq.page_size = RTDBD_SYNC_APPLY_MAX_POINTS; /* 63 点/页 */
-    if (page_index == 0u) g_pull_start_ns = connector_now_ns(); /* T4a/P3 */
+    if (page_index == 0u) {
+        g_pull_start_ns = connector_now_ns(); /* T4a/P3 */
+        g_pull_in_flight = true;
+        g_pull_epoch = epoch_hint; /* page0 时先记录 winner epoch，避免重复重发 */
+        g_pull_next_page = 1u;
+        g_pull_total_pages = 0u;
+        g_pull_peer_idx = peer_idx;
+    }
     vsoa_url_t url; memset(&url, 0, sizeof(url));
     url.url = (char *)rtdbd_connector_pull_full_url();
     url.url_len = strlen(url.url);
     vsoa_payload_t pl; memset(&pl, 0, sizeof(pl));
     pl.data = (char *)&rq; pl.data_len = sizeof(rq);
+    g_pull_page_pending = true;
+    ++g_pull_pages_in_flight;
+    if (g_pull_pages_in_flight > 0u) g_pull_in_flight = true;
+    if (g_pull_next_page <= page_index) g_pull_next_page = page_index + 1u;
     return vsoa_client_call(c->clients[peer_idx], VSOA_CLIENT_RPC_METHOD_GET, &url, &pl,
                             connector_pull_full_cb, NULL, NULL);
 }
@@ -242,27 +306,33 @@ rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, u
     if (!peers || n == 0u || n > RTDBD_CONNECTOR_MAX_PEERS) return NULL;
     rtdbd_connector_t *c = (rtdbd_connector_t *)calloc(1u, sizeof(*c));
     if (!c) return NULL;
+    if (token) { strncpy(c->token, token, sizeof(c->token) - 1u); }
+    if (service_id) { strncpy(c->service_id, service_id, sizeof(c->service_id) - 1u); }
     for (uint32_t i = 0u; i < n; ++i) {
         struct sockaddr_in addr;
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
         addr.sin_port = htons(RTDBD_CONNECTOR_DEF_PORT);
         if (inet_pton(AF_INET, peers[i].addr, &addr.sin_addr) != 1u) continue;
+        /* 保留全部配置 peer：client==NULL 表示启动失败、交给主循环重试。 */
+        const uint32_t idx = c->n++;
+        c->peers[idx] = peers[i];
+        c->last_attempt_ns[idx] = connector_now_ns();
+        c->last_sync_hello_ns[idx] = 0u;
         struct timespec connect_timeout = { 3, 0 };
         char connect_info[256] = {0};
         vsoa_client_t *cli = vsoa_client_create(NULL, NULL);
         if (!cli) continue;
         if (!vsoa_client_connect(cli, (const struct sockaddr *)&addr, sizeof(addr),
                                  &connect_timeout, NULL, connect_info, sizeof(connect_info))) {
-            fprintf(stderr, "rtdbd connector: skip %s:%u (%s)\n",
+            fprintf(stderr, "rtdbd connector: defer %s:%u (%s)\n",
                     peers[i].addr, (unsigned)RTDBD_CONNECTOR_DEF_PORT, connect_info);
             vsoa_client_close(cli);
             continue;
         }
-        c->clients[c->n] = cli;
+        c->clients[idx] = cli;
         /* S2b：主动发通用 hello（同步 token 鉴权；失败不致命，主循环可重试）。 */
-        (void)connector_send_hello(c, c->n, token, service_id);
-        ++c->n;
+        (void)connector_send_hello(c, idx, token, service_id);
     }
     return c;
 }
@@ -274,6 +344,59 @@ void rtdbd_connector_destroy(rtdbd_connector_t *c)
         if (c->clients[i]) vsoa_client_close(c->clients[i]);
     }
     free(c);
+}
+uint32_t rtdbd_connector_connected_n(const rtdbd_connector_t *c)
+{
+    uint32_t n = 0u;
+    if (!c) return 0u;
+    for (uint32_t i = 0u; i < c->n; ++i) if (c->clients[i]) ++n;
+    return n;
+}
+
+void rtdbd_connector_refresh_once(rtdbd_connector_t *c, uint64_t interval_ns)
+{
+    if (!c || interval_ns == 0u) return;
+    const uint64_t now = connector_now_ns();
+    for (uint32_t i = 0u; i < c->n; ++i) {
+        if (!c->clients[i] || !c->hello_ok[i]) continue;
+        if (!rtdbd_connector_retry_due(now, c->last_sync_hello_ns[i], interval_ns)) continue;
+        c->last_sync_hello_ns[i] = now;
+        if (!rtdbd_connector_send_sync_hello(c, i)) {
+            c->last_sync_hello_ns[i] = 0u; /* 失败下一轮立即重试 */
+        }
+    }
+}
+
+void rtdbd_connector_retry_once(rtdbd_connector_t *c, uint64_t interval_ns)
+{
+    if (!c || interval_ns == 0u) return;
+    const uint64_t now = connector_now_ns();
+    for (uint32_t i = 0u; i < c->n; ++i) {
+        if (c->clients[i]) continue;
+        if (!rtdbd_connector_retry_due(now, c->last_attempt_ns[i], interval_ns)) continue;
+        c->last_attempt_ns[i] = now;
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(RTDBD_CONNECTOR_DEF_PORT);
+        if (inet_pton(AF_INET, c->peers[i].addr, &addr.sin_addr) != 1u) continue;
+        vsoa_client_t *cli = vsoa_client_create(NULL, NULL);
+        if (!cli) continue;
+        struct timespec connect_timeout = { 3, 0 };
+        char info[256] = {0};
+        if (!vsoa_client_connect(cli, (const struct sockaddr *)&addr, sizeof(addr),
+                                 &connect_timeout, NULL, info, sizeof(info))) {
+            fprintf(stderr, "rtdbd connector: retry %s failed: %s\n", c->peers[i].addr, info);
+            vsoa_client_close(cli);
+            continue;
+        }
+        c->clients[i] = cli;
+        c->hello_ok[i] = 0u;
+        c->last_sync_hello_ns[i] = 0u;
+        memset(&c->peer_state[i], 0, sizeof(c->peer_state[i]));
+        (void)connector_send_hello(c, i, c->token, c->service_id);
+        fprintf(stderr, "rtdbd connector: retry %s OK\n", c->peers[i].addr);
+    }
 }
 
 int rtdbd_connector_fds(rtdbd_connector_t *c, fd_set *rfds)
@@ -339,9 +462,8 @@ bool rtdbd_pull_evidence_json(const char *source_node_id, uint64_t epoch,
     return n > 0 && (size_t)n < cap;
 }
 
-/* ---- 入站多页重组（1 组 × 2048 页 × 63 点，TTL 5s，单线程） ----
- * T4a/P3：100k 点约 1588 页；单组避免多份 12.8MB 点位数组，仍有 epoch+node_id
- * 隔离与 TTL。位图 2048 bit = 32×uint64_t，替代原 32bit。 */
+/* ---- 入站多页重组（1 组 × 400 页 × 256 点，TTL 5s，单线程） ----
+ * P3：100k 点约 391 页；直接写入调用方输出数组，不再保留第二份点集缓冲。 */
 #define RTDBD_APPLY_MAX_TOTAL (RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS)
 #define RTDBD_APPLY_PAGE_WORDS ((RTDBD_SYNC_APPLY_MAX_PAGES + 63u) / 64u)
 typedef struct {
@@ -349,10 +471,8 @@ typedef struct {
     uint64_t epoch;
     char     node_id[32];
     uint32_t total_pages;
-    uint64_t got_mask[RTDBD_APPLY_PAGE_WORDS]; /* 已收页位图（≤2048 页） */
+    uint64_t got_mask[RTDBD_APPLY_PAGE_WORDS];
     uint32_t count;
-    uint32_t ids[RTDBD_APPLY_MAX_TOTAL];
-    indurtdb_point_t pts[RTDBD_APPLY_MAX_TOTAL];
     time_t   last_ns;         /* 简化：秒；TTL 5s */
 } apply_slot_t;
 
@@ -398,16 +518,14 @@ bool rtdbd_connector_apply_absorb(uint64_t epoch, const char *node_id,
     if (slot->count + n_points > RTDBD_APPLY_MAX_TOTAL) return false;
     slot->got_mask[word] |= bit;
     slot->last_ns = now;
-    memcpy(&slot->ids[slot->count], ids, (size_t)n_points * sizeof(uint32_t));
-    memcpy(&slot->pts[slot->count], pts, (size_t)n_points * sizeof(indurtdb_point_t));
+    memcpy(&out_ids[slot->count], ids, (size_t)n_points * sizeof(uint32_t));
+    memcpy(&out_pts[slot->count], pts, (size_t)n_points * sizeof(indurtdb_point_t));
     slot->count += n_points;
     bool all_received = true;
     for (uint32_t i = 0u; i < total_pages; ++i) {
         if (!(slot->got_mask[i / 64u] & (1ull << (i % 64u)))) { all_received = false; break; }
     }
     if (!all_received) return true; /* 尚未收齐——非错误，out_count 保持 0 */
-    memcpy(out_ids, slot->ids, (size_t)slot->count * sizeof(uint32_t));
-    memcpy(out_pts, slot->pts, (size_t)slot->count * sizeof(indurtdb_point_t));
     *out_count = slot->count;
     memset(slot, 0, sizeof(*slot)); /* 收齐后释放 */
     return true;

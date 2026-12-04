@@ -1,0 +1,148 @@
+{
+  "ok": true,
+  "schema": 1,
+  "status": "measured-candidate",
+  "generated_at_ns": 1796321835325445888,
+  "generator": {
+    "tool": "aggregate_p3p6p9.py",
+    "version": "1.0",
+    "git_sha": "f1b3d66"
+  },
+  "inputs": [
+    {
+      "path": "docs/08-验证记录/arm32-p6p9/stats.json",
+      "sha256": "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038",
+      "rss_sender_kb": null,
+      "rss_receiver_kb": null
+    }
+  ],
+  "checks": {
+    "t3_point_count": 0
+  },
+  "failures": [],
+  "fields": {
+    "P3": {
+      "t3_wall_ms": {
+        "value": 18,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "t3_rss_sender_kb": {
+        "value": null,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "t3_rss_receiver_kb": {
+        "value": null,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "t3_frames": {
+        "value": 0,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "t3_bytes": {
+        "value": 0,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      }
+    },
+    "P6": {
+      "deferred_ops": {
+        "value": 1,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "callback_reconnect_attempts": {
+        "value": 0,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "sub_rebuild_ok": {
+        "value": 2,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "caps_reset_ok": {
+        "value": 2,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      }
+    },
+    "P9": {
+      "rbe_gate_hits": {
+        "value": 4,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "rbe_gate_misses": {
+        "value": 12,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "snapshot_done_caps_only": {
+        "value": 2,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      },
+      "peer_notify_leak": {
+        "value": 0,
+        "_source": "on-site",
+        "reason": "",
+        "input_sha256s": [
+          "320e1ff53624855d58b6c9ebe43c8082ac98981148dff8f231b165d1c1e95038"
+        ],
+        "computed_by": "aggregate_p3p6p9.py"
+      }
+    }
+  }
+}

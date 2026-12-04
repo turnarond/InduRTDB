@@ -1,0 +1,127 @@
+{
+  "ok": true,
+  "schema": 1,
+  "status": "measured-candidate",
+  "generated_at_ns": 1796319406028987904,
+  "generator": {
+    "tool": "aggregate_p11.py",
+    "version": "1.0",
+    "git_sha": "f1b3d66"
+  },
+  "inputs": [
+    {
+      "role": "proc_before",
+      "path": "docs/08-验证记录/arm32-p11/p11-p10-proc-before.json",
+      "sha256": "e4ab4d9708e54202f00838f9ad6199647c2363927880103b96a996be2292fee6"
+    },
+    {
+      "role": "proc_before_stats",
+      "path": "docs/08-验证记录/arm32-p11/p11-syncstats-proc-before.json",
+      "sha256": "75a91bf4ce6b8a9d6600d7573916ecefc8dc01d2db01e2ae31f5fe5057cd71ae"
+    },
+    {
+      "role": "proc_after",
+      "path": "docs/08-验证记录/arm32-p11/p11-p10-proc-after.json",
+      "sha256": "103bc82b1aa4dee8c93f0d78c53edc63ac40661f50644ecf78e5e4895311d830"
+    },
+    {
+      "role": "proc_after_stats",
+      "path": "docs/08-验证记录/arm32-p11/p11-syncstats-proc-after.json",
+      "sha256": "5eefb1461c48f503a493bd98d32a6f855ca8c690dd7d94a30e94985e2be2d04a"
+    },
+    {
+      "role": "machine_before",
+      "path": "docs/08-验证记录/arm32-p11/p11-p10-machine-before.json",
+      "sha256": "0b05226900bc445f103ffbc03abc5504cdf02629268901b6fe58fe4f99f0ad95"
+    },
+    {
+      "role": "machine_before_stats",
+      "path": "docs/08-验证记录/arm32-p11/p11-syncstats-machine-before.json",
+      "sha256": "0c0a7a02a63b57f79b73a6912ef95f96bb8e427c377aa9036d85f8346a3543e0"
+    },
+    {
+      "role": "machine_after",
+      "path": "docs/08-验证记录/arm32-p11/p11-p10-machine-after.json",
+      "sha256": "d63177981d83c787c07b81dc74f3ecacb84d23bfe3665110d11fd8f64502125d"
+    },
+    {
+      "role": "machine_after_stats",
+      "path": "docs/08-验证记录/arm32-p11/p11-syncstats-machine-after.json",
+      "sha256": "345cef28cafd5e788a445906660420a7538b7d3a80fa96df788089c7922db89e"
+    },
+    {
+      "role": "pull",
+      "path": "docs/08-验证记录/arm32-p11/p11-pull.json",
+      "sha256": "243eac68daeeaa7717ae84899ade91ad2910f5b563d448529363203898fc008e"
+    }
+  ],
+  "p11_fields": {
+    "proc_restart_no_fullsync": {
+      "value": true,
+      "_source": "on-site",
+      "reason": "",
+      "derivation_rule": "proc_restart_no_fullsync",
+      "input_sha256s": [
+        "e4ab4d9708e54202f00838f9ad6199647c2363927880103b96a996be2292fee6",
+        "75a91bf4ce6b8a9d6600d7573916ecefc8dc01d2db01e2ae31f5fe5057cd71ae",
+        "103bc82b1aa4dee8c93f0d78c53edc63ac40661f50644ecf78e5e4895311d830",
+        "5eefb1461c48f503a493bd98d32a6f855ca8c690dd7d94a30e94985e2be2d04a",
+        "0b05226900bc445f103ffbc03abc5504cdf02629268901b6fe58fe4f99f0ad95",
+        "0c0a7a02a63b57f79b73a6912ef95f96bb8e427c377aa9036d85f8346a3543e0",
+        "d63177981d83c787c07b81dc74f3ecacb84d23bfe3665110d11fd8f64502125d",
+        "345cef28cafd5e788a445906660420a7538b7d3a80fa96df788089c7922db89e",
+        "243eac68daeeaa7717ae84899ade91ad2910f5b563d448529363203898fc008e"
+      ],
+      "computed_by": "aggregate_p11.py"
+    },
+    "machine_restart_pull_full": {
+      "value": true,
+      "_source": "on-site",
+      "reason": "",
+      "derivation_rule": "machine_restart_pull_full",
+      "input_sha256s": [
+        "e4ab4d9708e54202f00838f9ad6199647c2363927880103b96a996be2292fee6",
+        "75a91bf4ce6b8a9d6600d7573916ecefc8dc01d2db01e2ae31f5fe5057cd71ae",
+        "103bc82b1aa4dee8c93f0d78c53edc63ac40661f50644ecf78e5e4895311d830",
+        "5eefb1461c48f503a493bd98d32a6f855ca8c690dd7d94a30e94985e2be2d04a",
+        "0b05226900bc445f103ffbc03abc5504cdf02629268901b6fe58fe4f99f0ad95",
+        "0c0a7a02a63b57f79b73a6912ef95f96bb8e427c377aa9036d85f8346a3543e0",
+        "d63177981d83c787c07b81dc74f3ecacb84d23bfe3665110d11fd8f64502125d",
+        "345cef28cafd5e788a445906660420a7538b7d3a80fa96df788089c7922db89e",
+        "243eac68daeeaa7717ae84899ade91ad2910f5b563d448529363203898fc008e"
+      ],
+      "computed_by": "aggregate_p11.py"
+    },
+    "digest_match": {
+      "value": true,
+      "_source": "on-site",
+      "reason": "",
+      "derivation_rule": "digest_match",
+      "input_sha256s": [
+        "e4ab4d9708e54202f00838f9ad6199647c2363927880103b96a996be2292fee6",
+        "75a91bf4ce6b8a9d6600d7573916ecefc8dc01d2db01e2ae31f5fe5057cd71ae",
+        "103bc82b1aa4dee8c93f0d78c53edc63ac40661f50644ecf78e5e4895311d830",
+        "5eefb1461c48f503a493bd98d32a6f855ca8c690dd7d94a30e94985e2be2d04a",
+        "0b05226900bc445f103ffbc03abc5504cdf02629268901b6fe58fe4f99f0ad95",
+        "0c0a7a02a63b57f79b73a6912ef95f96bb8e427c377aa9036d85f8346a3543e0",
+        "d63177981d83c787c07b81dc74f3ecacb84d23bfe3665110d11fd8f64502125d",
+        "345cef28cafd5e788a445906660420a7538b7d3a80fa96df788089c7922db89e",
+        "243eac68daeeaa7717ae84899ade91ad2910f5b563d448529363203898fc008e"
+      ],
+      "computed_by": "aggregate_p11.py"
+    }
+  },
+  "checks": {
+    "proc_epoch_before": 1,
+    "proc_epoch_after": 1,
+    "proc_pull_count_before": 0,
+    "proc_pull_count_after": 0,
+    "proc_epoch_restored": 1,
+    "machine_epoch_before": 1,
+    "machine_epoch_restored": 0,
+    "machine_pull_source": "node-128",
+    "machine_pull_epoch": 1,
+    "machine_pull_applied_n": 3
+  },
+  "failures": []
+}

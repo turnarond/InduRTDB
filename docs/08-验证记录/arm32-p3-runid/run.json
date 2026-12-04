@@ -1,0 +1,42 @@
+{
+  "run_id": "P3-20261204-142137",
+  "sender_ip": "192.168.20.123",
+  "receiver_ip": "192.168.20.124",
+  "sender_node": "node-123",
+  "receiver_node": "node-124",
+  "started_at_ns": 1796365297302341040,
+  "finished_at_ns": 1796365371795951734,
+  "generator": "scripts/collect_p3_pair.py",
+  "inputs": [
+    {
+      "role": "sender_before",
+      "path": "docs/08-验证记录/arm32-p3-runid/stats-before.json",
+      "sha256": "5c5a74370a0bedc09e01e6ba8ea6f925eb942b1c169fd6a11fe3a5a0622db6e5"
+    },
+    {
+      "role": "sender_after",
+      "path": "docs/08-验证记录/arm32-p3-runid/stats-sender.json",
+      "sha256": "3ad6d56864e8470998a806aec72bd328389c4e494991dda4954d96e6c9209073"
+    },
+    {
+      "role": "receiver",
+      "path": "docs/08-验证记录/arm32-p3-runid/stats-receiver.json",
+      "sha256": "3ee46dfa6c8a426060ab165cc1361ebca4ac0fe4fed25b66e60f74a95d30341d"
+    },
+    {
+      "role": "write_marker",
+      "path": "docs/08-验证记录/arm32-p3-runid/p3-write.json",
+      "sha256": "5b7a07ada2a3d42c40e83e97b4f2c46a1ba996d0c7fb8671730685d7595a6cf7"
+    },
+    {
+      "role": "rss",
+      "path": "docs/08-验证记录/arm32-p3-runid/rss.json",
+      "sha256": "962736ce586168ccadeacf53ba836a4476305384c126a719b0586dbac0c08803"
+    },
+    {
+      "role": "ps_console",
+      "path": "docs/08-验证记录/arm32-p3-runid/ps-console.txt",
+      "sha256": "c962a497be4c7162244535d0a09cf0ed208ded230f20794748fbc499073208db"
+    }
+  ]
+}

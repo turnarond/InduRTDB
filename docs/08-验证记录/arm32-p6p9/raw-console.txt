@@ -1,0 +1,34 @@
+<stdin>:1: DeprecationWarning: 'telnetlib' is deprecated and slated for removal in Python 3.13
+--- cd /root/indurtdb_s5_arm32 ---
+cd /root/indurtdb_s5_arm32
+[root@sylixos:/root/indurtdb_s5_arm32]# 
+--- LD_LIBRARY_PATH=/lib/vsoa:/lib:/usr/lib:/usr/local/lib:/qt/qt5/lib ---
+LD_LIBRARY_PATH=/lib/vsoa:/lib:/usr/lib:/usr/local/lib:/qt/qt5/lib
+[root@sylixos:/root/indurtdb_s5_arm32]# 
+--- ./s5_forensics_v16 notify 18999 tok-plc-1 plc-line-1 tok-admin-1 admin-console tok-peer-1 peer-node-1 192.168.20.123 /root/indurtdb_s5_arm32/notify.json node-123 18998 192.168.20.124 ---
+./s5_forensics_v16 notify 18999 tok-plc-1 plc-line-1 tok-admin-1 admin-console tok-peer-1 peer-node-1 192.168.20.123 /root/indurtdb_s5_arm32/notify.json node-123 18998 192.168.20.124
+[S5] dual-role hello OK (mode=notify)
+[S5-notify] wrote /root/indurtdb_s5_arm32/notify.json (16 fields)
+S5_RESULT: PASS
+[root@sylixos:/root/indurtdb_s5_arm32]# 
+--- ./s5_uds_probe_v13 /tmp/s5-probe4.sock 4 ---
+./s5_uds_probe_v13 /tmp/s5-probe4.sock 4
+CONNECT=1
+PING=1 status=0
+CAPS_RESP status=0 payload=32
+CAPS=1 PROTO=3
+SET_SUBS=1 POINT=4
+DONE=1 COUNT=1 FLAGS=1
+[root@sylixos:/root/indurtdb_s5_arm32]# 
+--- ./s5_forensics_v14 rebind 18999 tok-plc-1 plc-line-1 tok-admin-1 admin-console tok-peer-1 peer-node-1 192.168.20.123 /root/indurtdb_s5_arm32/rebind.json node-123 18998 192.168.20.124 ---
+./s5_forensics_v14 rebind 18999 tok-plc-1 plc-line-1 tok-admin-1 admin-console tok-peer-1 peer-node-1 192.168.20.123 /root/indurtdb_s5_arm32/rebind.json node-123 18998 192.168.20.124
+[S5] dual-role hello OK (mode=rebind)
+[S5-rebind] wrote /root/indurtdb_s5_arm32/rebind.json (18 fields)
+S5_RESULT: PASS
+[root@sylixos:/root/indurtdb_s5_arm32]# 
+--- ./s5_forensics_v16 stats 18999 tok-plc-1 plc-line-1 tok-admin-1 admin-console tok-peer-1 peer-node-1 192.168.20.123 /root/indurtdb_s5_arm32/stats.json node-123 18998 192.168.20.124 ---
+./s5_forensics_v16 stats 18999 tok-plc-1 plc-line-1 tok-admin-1 admin-console tok-peer-1 peer-node-1 192.168.20.123 /root/indurtdb_s5_arm32/stats.json node-123 18998 192.168.20.124
+[S5] dual-role hello OK (mode=stats)
+[S5-stats] wrote /root/indurtdb_s5_arm32/stats.json (26 fields)
+S5_RESULT: PASS
+[root@sylixos:/root/indurtdb_s5_arm32]# 

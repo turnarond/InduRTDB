@@ -31,7 +31,25 @@ void rtdbd_sync_stats_update(uint64_t current, uint64_t known_max,
     if (decide_true) g_sync_stats.pull_decide_true_count++;
     if (pull_sent) g_sync_stats.pull_full_sent_count++;
 }
-void rtdbd_sync_stats_set_connector_n(uint32_t n) { g_sync_stats.connector_n = n; }
+void rtdbd_sync_stats_set_connector_n(uint32_t n, uint32_t connected_n)
+{
+    g_sync_stats.connector_n = n;
+    g_sync_stats.connector_connected_n = connected_n;
+}
+
+void rtdbd_sync_stats_set_epoch_restored(bool restored)
+{
+    g_sync_stats.epoch_restored = restored ? 1u : 0u;
+}
+
+void rtdbd_sync_stats_set_selection(uint32_t candidates_n, bool select_ok,
+                                    uint64_t winner_epoch, bool winner_is_self)
+{
+    g_sync_stats.candidates_n = candidates_n;
+    g_sync_stats.select_ok = select_ok ? 1u : 0u;
+    g_sync_stats.winner_epoch = winner_epoch;
+    g_sync_stats.winner_is_self = winner_is_self ? 1u : 0u;
+}
 const char *rtdbd_stats_defer_url(void) { return "/stats/defer"; }
 const char *rtdbd_stats_notify_gate_url(void) { return "/stats/notify-gate"; }
 

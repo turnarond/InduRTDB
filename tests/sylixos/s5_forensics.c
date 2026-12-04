@@ -116,7 +116,7 @@ static bool call_rpc(vsoa_client_t *c, const char *url_str, const void *req,
     return r.done == 1;
 }
 
-static bool hello(vsoa_client_t *c, const s5_cli_t *s)
+static bool hello_ex(vsoa_client_t *c, const s5_cli_t *s, uint64_t *out_session_id)
 {
     rtdbd_vsoa_hello_req_t hr;
     memset(&hr, 0, sizeof(hr));
@@ -126,7 +126,19 @@ static bool hello(vsoa_client_t *c, const s5_cli_t *s)
     memcpy(hr.token, s->token, n1);
     memcpy(hr.service_id, s->service_id, n2);
     static rpc_reply_t r;
-    return call_rpc(c, "/indurtdb/v1/hello", &hr, sizeof(hr), &r) && r.status == 0x80;
+    if (!call_rpc(c, "/indurtdb/v1/hello", &hr, sizeof(hr), &r) || r.status != 0x80u)
+        return false;
+    if (out_session_id && r.body_len >= sizeof(rtdbd_vsoa_hello_resp_t)) {
+        rtdbd_vsoa_hello_resp_t hrsp;
+        memcpy(&hrsp, r.body, sizeof(hrsp));
+        *out_session_id = hrsp.session_id;
+    }
+    return true;
+}
+
+static bool hello(vsoa_client_t *c, const s5_cli_t *s)
+{
+    return hello_ex(c, s, NULL);
 }
 
 static void mark_unavailable_all(s5_capture_t *c)
@@ -282,13 +294,19 @@ int main(int argc, char **argv)
         printf("usage: s5_forensics <f2|f3a|f4-before|f4-after|p10|write> <port> "
                "<plc-tok> <plc-svc> <admin-tok> <admin-svc> "
                "<peer-tok> <peer-svc> <self-addr> <out.json> <instance> "
-               "[peer-port=18998] [peer-addr=loopback]\n");
+               "[peer-port=18998] [peer-addr=loopback] [run-id]\n");
         printf("S5_RESULT: FAIL\n");
         return 1;
     }
     const char *mode = argv[1];
     uint16_t port = (uint16_t)atoi(argv[2]);
     const char *out_path = argv[10];
+    /* argv[12]=peer-port, argv[13]=peer-addr。
+     * stats 模式 run_id 在 argv[14]；write 模式 argv[14]=point_id、argv[15]=value，
+     * 因此 run_id 在 argv[16]。P3 用同一 run_id 串联 before→write→after。 */
+    const char *capture_run_id = "";
+    if (strcmp(mode, "stats") == 0 && argc > 14) capture_run_id = argv[14];
+    if (strcmp(mode, "write") == 0 && argc > 16) capture_run_id = argv[16];
 
     s5_cli_t plc, admin, peer;
     memset(&plc, 0, sizeof(plc)); memset(&admin, 0, sizeof(admin)); memset(&peer, 0, sizeof(peer));
@@ -509,8 +527,8 @@ int main(int argc, char **argv)
         /* P10 机器 marker：由 write 模式自动生成，不经人工编辑；
          * 记录节点/点/值/双 RPC 状态与摘要，供主机侧派生器机检 on-site-write。 */
         if (coherent) {
-            s5_capture_t mk;
-            char val[64], buf[8192];
+            static s5_capture_t mk;
+            static char val[64], buf[8192];
             s5_capture_init(&mk);
             strncpy(mk.mode, "pointset-write", sizeof(mk.mode) - 1u);
             strncpy(mk.node_id, argv[11], sizeof(mk.node_id) - 1u);
@@ -527,6 +545,11 @@ int main(int argc, char **argv)
             (void)s5_field_set_u64(&mk, "readback_rpc_value", (uint64_t)(int64_t)read_back, S5_SRC_ON_SITE);
             (void)s5_field_set_u64(&mk, "match", 1u, S5_SRC_ON_SITE);
             (void)s5_field_set_u64(&mk, "observed_at_ns", irt_time_realtime_ns(), S5_SRC_ON_SITE);
+            if (capture_run_id[0]) {
+                static char rid_json[96];
+                (void)snprintf(rid_json, sizeof(rid_json), "\"%s\"", capture_run_id);
+                (void)s5_field_set_on_site(&mk, "capture_run_id", rid_json);
+            }
             (void)s5_field_set_on_site(&mk, "generator", "\"s5_forensics-write\"");
             (void)s5_field_set_on_site(&mk, "tool_version", "\"v3.12\"");
             if (s5_capture_validate(&mk) && s5_capture_emit_json(&mk, buf, sizeof(buf))) {
@@ -536,6 +559,90 @@ int main(int argc, char **argv)
         }
         printf("S5_RESULT: %s\n", coherent ? "PASS" : "FAIL");
         return coherent ? 0 : 1;
+    } else if (strcmp(mode, "rebind") == 0) {
+        uint64_t sid = 0u;
+        bool first_ok = hello_ex(plc.c, &plc, &sid) && sid != 0u;
+        rtdbd_sub_req_t sub; memset(&sub, 0, sizeof(sub)); sub.point_id = 4u;
+        static rpc_reply_t sr;
+        bool sub_ok = first_ok &&
+            call_rpc(plc.c, "/indurtdb/v1/subscription/add", &sub, sizeof(sub), &sr) &&
+            sr.status == 0x80u;
+        vsoa_client_close(plc.c);
+        plc.c = make_client_addr(18999, "127.0.0.1");
+        bool second_ok = plc.c && hello(plc.c, &plc);
+        rtdbd_vsoa_session_rebind_t rb; memset(&rb, 0, sizeof(rb)); rb.session_id = sid;
+        static rpc_reply_t rr;
+        bool rebind_ok = second_ok && sid != 0u &&
+            call_rpc(plc.c, "/indurtdb/v1/session/rebind", &rb, sizeof(rb), &rr) &&
+            rr.status == 0x80u;
+        (void)s5_field_set_u64(&cap, "rebind_first_hello_ok", first_ok ? 1u : 0u, S5_SRC_ON_SITE);
+        (void)s5_field_set_u64(&cap, "rebind_subscribe_ok", sub_ok ? 1u : 0u, S5_SRC_ON_SITE);
+        (void)s5_field_set_u64(&cap, "rebind_second_hello_ok", second_ok ? 1u : 0u, S5_SRC_ON_SITE);
+        (void)s5_field_set_u64(&cap, "rebind_ok", rebind_ok ? 1u : 0u, S5_SRC_ON_SITE);
+    } else if (strcmp(mode, "notify") == 0) {
+        /* P6/P9 真事件：同连接订阅 point 1，连续写入越过死区，触发 RBE HIT/MISS
+         * 与延迟动作队列；随后切 stats 模式读取 /stats/defer 与 /stats/notify-gate。 */
+        static rpc_reply_t nr;
+        rtdbd_sub_req_t sub; memset(&sub, 0, sizeof(sub)); sub.point_id = 4u;
+        bool sub_ok = call_rpc(plc.c, "/indurtdb/v1/subscription/add", &sub, sizeof(sub), &nr) &&
+                      nr.status == 0x80u;
+        (void)s5_field_set_u64(&cap, "notify_subscribe_ok", sub_ok ? 1u : 0u, S5_SRC_ON_SITE);
+        uint64_t writes_ok = 0u;
+        static const double rbe_values[8] = {
+            100.0, 150.0, 160.0, 170.0, 500.0, 550.0, 560.0, 570.0
+        };
+        for (int i = 0; i < 8; ++i) {
+            rtdbd_write_req_t w; memset(&w, 0, sizeof(w));
+            w.point_id = 4u; w.type = RTDBD_TYPE_DOUBLE;
+            double v = rbe_values[i];
+            memcpy(&w.value_bits, &v, sizeof(v));
+            static rpc_reply_t wr;
+            if (call_rpc(plc.c, "/indurtdb/v1/point/write", &w, sizeof(w), &wr) &&
+                wr.status == 0x80u) {
+                ++writes_ok;
+            }
+        }
+        (void)s5_field_set_u64(&cap, "notify_writes_ok", writes_ok, S5_SRC_ON_SITE);
+    } else if (strcmp(mode, "stats") == 0) {
+        static rpc_reply_t st_r;
+        static rpc_reply_t df_r;
+        static rpc_reply_t nf_r;
+        if (call_rpc(plc.c, "/indurtdb/v1/stats/snapshot", NULL, 0u, &st_r) &&
+            st_r.status == 0x80 && st_r.body_len >= sizeof(rtdbd_snapshot_stats_pod_t)) {
+            rtdbd_snapshot_stats_pod_t st; memcpy(&st, st_r.body, sizeof(st));
+            (void)s5_field_set_u64(&cap, "t3_wall_ms", st.wall_ms, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "t3_frames", st.frames, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "t3_bytes", st.bytes, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "t3_point_count", st.point_count, S5_SRC_ON_SITE);
+        } else {
+            (void)s5_field_set_unavailable(&cap, "t3_wall_ms", "/stats/snapshot 采集失败");
+        }
+        if (call_rpc(plc.c, "/indurtdb/v1/stats/defer", NULL, 0u, &df_r) &&
+            df_r.status == 0x80 && df_r.body_len >= sizeof(rtdbd_defer_stats_pod_t)) {
+            rtdbd_defer_stats_pod_t df; memcpy(&df, df_r.body, sizeof(df));
+            (void)s5_field_set_u64(&cap, "deferred_ops", df.deferred_ops, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "callback_reconnect_attempts", df.callback_reconnect_attempts, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sub_rebuild_ok", df.sub_rebuild_ok, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "caps_reset_ok", df.caps_reset_ok, S5_SRC_ON_SITE);
+        } else {
+            (void)s5_field_set_unavailable(&cap, "deferred_ops", "/stats/defer 采集失败");
+        }
+        if (call_rpc(plc.c, "/indurtdb/v1/stats/notify-gate", NULL, 0u, &nf_r) &&
+            nf_r.status == 0x80 && nf_r.body_len >= sizeof(rtdbd_notify_counters_t)) {
+            rtdbd_notify_counters_t nf; memcpy(&nf, nf_r.body, sizeof(nf));
+            (void)s5_field_set_u64(&cap, "rbe_gate_hits", nf.rbe_gate_hits, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "rbe_gate_misses", nf.rbe_gate_misses, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "snapshot_done_caps_only", nf.snapshot_done_caps_only, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "peer_notify_leak", nf.peer_notify_leak, S5_SRC_ON_SITE);
+        } else {
+            (void)s5_field_set_unavailable(&cap, "rbe_gate_hits", "/stats/notify-gate 采集失败");
+        }
+        (void)s5_field_set_u64(&cap, "observed_at_ns", irt_time_realtime_ns(), S5_SRC_ON_SITE);
+        if (capture_run_id[0]) {
+            static char rid_json[96];
+            (void)snprintf(rid_json, sizeof(rid_json), "\"%s\"", capture_run_id);
+            (void)s5_field_set_on_site(&cap, "capture_run_id", rid_json);
+        }
     } else if (strcmp(mode, "syncstats") == 0) {
         static rpc_reply_t sr;
         if (call_rpc(plc.c, "/indurtdb/v1/stats/sync", NULL, 0u, &sr) &&
@@ -549,6 +656,12 @@ int main(int argc, char **argv)
             (void)s5_field_set_u64(&cap, "sync_pull_decide_true_count", st.pull_decide_true_count, S5_SRC_ON_SITE);
             (void)s5_field_set_u64(&cap, "sync_pull_full_sent_count", st.pull_full_sent_count, S5_SRC_ON_SITE);
             (void)s5_field_set_u64(&cap, "sync_connector_n", st.connector_n, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_connector_connected_n", st.connector_connected_n, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_candidates_n", st.candidates_n, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_select_ok", st.select_ok, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_winner_epoch", st.winner_epoch, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_winner_is_self", st.winner_is_self, S5_SRC_ON_SITE);
+            (void)s5_field_set_u64(&cap, "sync_epoch_restored", st.epoch_restored, S5_SRC_ON_SITE);
         } else {
             (void)s5_field_set_unavailable(&cap, "sync_current_epoch", "/stats/sync 采集失败");
         }
@@ -586,7 +699,7 @@ int main(int argc, char **argv)
             (void)s5_field_set_unavailable(&cap, "digest_source_a", "/sync/hello 采集失败");
         }
         {
-            char js[4096];
+            static char js[4096];
             size_t used = 0u;
             int k = snprintf(js, sizeof(js), "[");
             if (k > 0 && (size_t)k < sizeof(js)) used = (size_t)k;

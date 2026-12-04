@@ -121,3 +121,34 @@ TEST(SyncWatermark, HelloNeededBeforePullDecision)
     EXPECT_FALSE(rtdbd_sync_hello_needed(true, true));   /* 状态已 valid → 不补发 */
     EXPECT_FALSE(rtdbd_sync_hello_needed(false, true));  /* 异常组合 → 不补发 */
 }
+
+/* 失败 peer 重试判据：首次立即、未到期不重试、到期重试。 */
+TEST(SyncWatermark, ConnectorRetryDue)
+{
+    EXPECT_TRUE(rtdbd_connector_retry_due(1000u, 0u, 2000u));
+    EXPECT_FALSE(rtdbd_connector_retry_due(1500u, 1000u, 2000u));
+    EXPECT_TRUE(rtdbd_connector_retry_due(3000u, 1000u, 2000u));
+}
+
+/* P11 epoch sidecar：格式/解析与恢复判据（坏样本可证伪）。 */
+TEST(SyncWatermark, EpochSidecarFormatParse)
+{
+    char buf[256] = {0};
+    uint32_t n = rtdbd_epoch_file_format(buf, sizeof(buf), "s5", 7u, "node-123", 1234567890u);
+    EXPECT_GT(n, 0u);
+    char inst[32] = {0}, node[64] = {0};
+    uint64_t epoch = 0u, created = 0u;
+    ASSERT_TRUE(rtdbd_epoch_file_parse(buf, inst, sizeof(inst), &epoch, node, sizeof(node), &created));
+    EXPECT_STREQ(inst, "s5");
+    EXPECT_EQ(epoch, 7u);
+    EXPECT_STREQ(node, "node-123");
+    EXPECT_EQ(created, 1234567890u);
+    EXPECT_FALSE(rtdbd_epoch_file_parse("garbage", inst, sizeof(inst), &epoch, node, sizeof(node), &created));
+}
+
+TEST(SyncWatermark, EpochRestoreAllowed)
+{
+    EXPECT_TRUE(rtdbd_epoch_restore_allowed(true, 7u, 0u));
+    EXPECT_FALSE(rtdbd_epoch_restore_allowed(false, 7u, 0u));
+    EXPECT_FALSE(rtdbd_epoch_restore_allowed(true, 7u, 7u));
+}

@@ -61,9 +61,23 @@ void rtdbd_sync_wait_eval(const uint64_t *peer_epochs, uint32_t n_peers,
     if (ok) *ok = (a >= required_acks);
 }
 
+bool rtdbd_connector_retry_due(uint64_t now_ns, uint64_t last_attempt_ns,
+                               uint64_t interval_ns)
+{
+    if (last_attempt_ns == 0u) return true;
+    if (now_ns <= last_attempt_ns) return false;
+    return (now_ns - last_attempt_ns) >= interval_ns;
+}
+
 bool rtdbd_sync_hello_needed(bool hello_ok, bool peer_state_valid)
 {
     return hello_ok && !peer_state_valid;
+}
+
+bool rtdbd_pull_page0_due(bool in_flight, uint64_t in_flight_epoch, uint64_t winner_epoch)
+{
+    if (!in_flight) return true;
+    return in_flight_epoch != winner_epoch; /* 同 epoch 已有拉取在飞，不重复发 page 0 */
 }
 
 bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,

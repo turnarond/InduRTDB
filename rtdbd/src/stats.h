@@ -37,10 +37,19 @@ typedef struct {
     uint32_t pull_decide_true_count;
     uint32_t pull_full_sent_count;
     uint32_t connector_n;
+    uint32_t connector_connected_n;
+    uint32_t candidates_n;
+    uint32_t select_ok;
+    uint64_t winner_epoch;
+    uint32_t winner_is_self;
+    uint32_t epoch_restored;
 } rtdbd_sync_stats_t;
 const char *rtdbd_sync_stats_url(void);
 rtdbd_sync_stats_t rtdbd_sync_stats_snapshot(void);
-void rtdbd_sync_stats_set_connector_n(uint32_t n);
+void rtdbd_sync_stats_set_connector_n(uint32_t n, uint32_t connected_n);
+void rtdbd_sync_stats_set_epoch_restored(bool restored);
+void rtdbd_sync_stats_set_selection(uint32_t candidates_n, bool select_ok,
+                                    uint64_t winner_epoch, bool winner_is_self);
 void rtdbd_sync_stats_update(uint64_t current, uint64_t known_max,
                              uint32_t hello_count, uint32_t valid_count,
                              bool decide_true, bool pull_sent);

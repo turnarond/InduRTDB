@@ -111,8 +111,14 @@ typedef struct {
     uint32_t pull_decide_true_count;
     uint32_t pull_full_sent_count;
     uint32_t connector_n;
+    uint32_t connector_connected_n;
+    uint32_t candidates_n;
+    uint32_t select_ok;
+    uint64_t winner_epoch;
+    uint32_t winner_is_self;
+    uint32_t epoch_restored;
 } rtdbd_sync_stats_pod_t;
-_Static_assert(sizeof(rtdbd_sync_stats_pod_t) == 40u, "sync stats POD must be 40B");
+_Static_assert(sizeof(rtdbd_sync_stats_pod_t) == 64u, "sync stats POD must be 64B");
 
 /* 设置服务端能力配置快照（/caps 用）。由上层（rtdbd 主循环）从运行配置填充。
  * 未设置时 /caps 回 NOT_IMPLEMENTED —— 宁可显式未实现，也不用零值糊弄对端。 */

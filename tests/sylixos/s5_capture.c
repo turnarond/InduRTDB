@@ -118,8 +118,7 @@ static bool product_unavailable_field(const char *key)
     static const char *const forbidden[] = {
         "nodes_converged", "terminal_hash", "dict_max_snapshot_match",
         "machine_restart_pull_full", "deny_non_loopback",
-        "join_triggers_full", "rbe_gate_hits", "rbe_gate_misses",
-        "snapshot_done_caps_only", "subs_restored", "epoch_before",
+        "join_triggers_full", "subs_restored", "epoch_before",
         "epoch_after", "partition_duration_s", "stale_epoch_rejected"
     };
     for (size_t i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {

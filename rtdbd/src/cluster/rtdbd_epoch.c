@@ -4,6 +4,7 @@
  */
 #include "rtdbd_epoch.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static uint64_t g_current_epoch = 0u;
@@ -74,4 +75,37 @@ void rtdbd_epoch_reset_for_test(void)
 {
     g_current_epoch = 0u;
     g_known_max_epoch = 0u; /* 双清：known_max/current 分离后必须同时复位 */
+}
+
+uint32_t rtdbd_epoch_file_format(char *buf, size_t cap, const char *instance,
+                                 uint64_t epoch, const char *node_id, uint64_t created_ns)
+{
+    if (!buf || cap == 0u) return 0u;
+    int n = snprintf(buf, cap, "instance=%s epoch=%llu node=%s created_ns=%llu\n",
+                     instance ? instance : "", (unsigned long long)epoch,
+                     node_id ? node_id : "", (unsigned long long)created_ns);
+    return n > 0 && (size_t)n < cap ? (uint32_t)n : 0u;
+}
+
+bool rtdbd_epoch_file_parse(const char *text, char *instance, size_t inst_cap,
+                            uint64_t *epoch, char *node_id, size_t node_cap,
+                            uint64_t *created_ns)
+{
+    if (!text || !instance || inst_cap == 0u || !epoch || !node_id ||
+        node_cap == 0u || !created_ns) return false;
+    unsigned long long e = 0ull, c = 0ull;
+    char inst[64] = {0}, node[64] = {0};
+    if (sscanf(text, "instance=%63s epoch=%llu node=%63s created_ns=%llu",
+               inst, &e, node, &c) != 4) return false;
+    if (e == 0ull) return false;
+    strncpy(instance, inst, inst_cap - 1u); instance[inst_cap - 1u] = '\0';
+    strncpy(node_id, node, node_cap - 1u); node_id[node_cap - 1u] = '\0';
+    *epoch = (uint64_t)e; *created_ns = (uint64_t)c;
+    return true;
+}
+
+bool rtdbd_epoch_restore_allowed(bool segment_existed, uint64_t persisted_epoch,
+                                 uint64_t current_epoch)
+{
+    return segment_existed && persisted_epoch > current_epoch;
 }

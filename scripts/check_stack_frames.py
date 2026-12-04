@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TARGETS = {
     "tests/sylixos/s5_forensics.c": [
         re.compile(r"^\s*rpc_reply_t\s+[A-Za-z_]\w*\s*;", re.M),
+        re.compile(r"^\s*s5_capture_t\s+[A-Za-z_]\w*\s*;", re.M),
+        re.compile(r"^\s*char\s+[A-Za-z_]\w*\s*\[\s*(?:[1-9][0-9]{3,}|[1-9][0-9]{3})\s*\]\s*;", re.M),
     ],
     "rtdbd/src/rtdbd.c": [
         re.compile(r"^\s*irt_policy_t\s+[A-Za-z_]\w*\s*;", re.M),
@@ -66,9 +68,9 @@ def self_test():
         cases.append(("clean sources accepted", check(root)["ok"] is True))
         bad = root / "tests/sylixos/s5_forensics.c"
         bad2 = root / "rtdbd/src/rtdbd.c"
-        bad.write_text("int main(void) {\n    rpc_reply_t r;\n    return 0;\n}\n", encoding="utf-8")
+        bad.write_text("int main(void) {\n    rpc_reply_t r;\n    s5_capture_t cap;\n    char js[4096];\n    return 0;\n}\n", encoding="utf-8")
         bad2.write_text("int main(void) { return 0; }\n", encoding="utf-8")
-        cases.append(("bad s5 local rejected", check(root)["ok"] is False))
+        cases.append(("bad s5 large locals rejected", check(root)["ok"] is False))
         bad.write_text("int main(void) { return 0; }\n", encoding="utf-8")
         bad2.write_text("int main(void) {\n    irt_audit_t audit;\n    return 0;\n}\n", encoding="utf-8")
         cases.append(("bad rtdbd local rejected", check(root)["ok"] is False))
