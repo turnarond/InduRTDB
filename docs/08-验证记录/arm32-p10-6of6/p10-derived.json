@@ -1,0 +1,337 @@
+{
+  "ok": true,
+  "schema": 1,
+  "status": "measured-candidate",
+  "generated_at_ns": 1796316974611827968,
+  "generator": {
+    "tool": "aggregate_p10p11.py",
+    "version": "1.0",
+    "git_sha": "f1b3d66"
+  },
+  "inputs": [
+    {
+      "path": "/tmp/arm32-p10-v7/p10-123.json",
+      "sha256": "67097da065c3a23ef5b910753043c0ea47e17cd222b7d8cb7fd4299cd5bc37a8",
+      "mode": "p10",
+      "node_id": "node-123",
+      "observed_at_ns": 1796316904925791825
+    },
+    {
+      "path": "/tmp/arm32-p10-v7/p10-124.json",
+      "sha256": "20a5edd077207c23be2076b1ce8618920f57c2b13cc2db7176b0f62889b820a0",
+      "mode": "p10",
+      "node_id": "node-124",
+      "observed_at_ns": 1796316914549993146
+    },
+    {
+      "path": "/tmp/arm32-p10-v7/p10-125.json",
+      "sha256": "22f9812eb117e36dd0910dc7fdba2398a0a368aee2d239dcd7ebc52077ee33d2",
+      "mode": "p10",
+      "node_id": "node-125",
+      "observed_at_ns": 1796316927065335604
+    },
+    {
+      "path": "/tmp/arm32-p10-v7/p10-126.json",
+      "sha256": "f8eb96fe891fde5fa949ddbf3242d241033c3e003d9832dc4eaa3e0d4d895af8",
+      "mode": "p10",
+      "node_id": "node-126",
+      "observed_at_ns": 1796316936711438764
+    },
+    {
+      "path": "/tmp/arm32-p10-v7/p10-127.json",
+      "sha256": "e811a8a002daef40948d4a668d66e04287c4e6aaae98b6f13c8d470df84db2da",
+      "mode": "p10",
+      "node_id": "node-127",
+      "observed_at_ns": 1578080796369070578
+    },
+    {
+      "path": "/tmp/arm32-p10-v7/p10-128.json",
+      "sha256": "a9f8c420c4e86362af70b7baafba940b4e666a86678558786d6f4706972d026b",
+      "mode": "p10",
+      "node_id": "node-128",
+      "observed_at_ns": 1796316958640170572
+    }
+  ],
+  "markers": [
+    {
+      "path": "/tmp/arm32-p10-v7/f3b-write10.json",
+      "sha256": "111365735f25a9042882bdf7ff785c05f1201576be875fe4f47b047ede86c8b6",
+      "node_id": "node-123"
+    }
+  ],
+  "nodes": [
+    {
+      "node_id": "node-123",
+      "source_a": {
+        "role": "sync_peer",
+        "url": "/sync/hello",
+        "node_id": "node-123",
+        "epoch": 1,
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/sync/hello@sync_peer@192.168.20.123:18998",
+        "_source": "on-site",
+        "input": "/tmp/arm32-p10-v7/p10-128.json"
+      },
+      "source_b": {
+        "role": "plc",
+        "url": "/point/list+get",
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/point/list+get@plc@127.0.0.1:18999",
+        "_source": "on-site",
+        "pointset_ids": [
+          1,
+          2,
+          3
+        ],
+        "pointset_values": [
+          2222,
+          0,
+          0
+        ],
+        "input": "/tmp/arm32-p10-v7/p10-123.json"
+      },
+      "marker_in_b_digest": true,
+      "a_b_equal": true
+    },
+    {
+      "node_id": "node-124",
+      "source_a": {
+        "role": "sync_peer",
+        "url": "/sync/hello",
+        "node_id": "node-124",
+        "epoch": 1,
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/sync/hello@sync_peer@192.168.20.124:18998",
+        "_source": "on-site",
+        "input": "/tmp/arm32-p10-v7/p10-123.json"
+      },
+      "source_b": {
+        "role": "plc",
+        "url": "/point/list+get",
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/point/list+get@plc@127.0.0.1:18999",
+        "_source": "on-site",
+        "pointset_ids": [
+          1,
+          2,
+          3
+        ],
+        "pointset_values": [
+          2222,
+          0,
+          0
+        ],
+        "input": "/tmp/arm32-p10-v7/p10-124.json"
+      },
+      "marker_in_b_digest": true,
+      "a_b_equal": true
+    },
+    {
+      "node_id": "node-125",
+      "source_a": {
+        "role": "sync_peer",
+        "url": "/sync/hello",
+        "node_id": "node-125",
+        "epoch": 1,
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/sync/hello@sync_peer@192.168.20.125:18998",
+        "_source": "on-site",
+        "input": "/tmp/arm32-p10-v7/p10-124.json"
+      },
+      "source_b": {
+        "role": "plc",
+        "url": "/point/list+get",
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/point/list+get@plc@127.0.0.1:18999",
+        "_source": "on-site",
+        "pointset_ids": [
+          1,
+          2,
+          3
+        ],
+        "pointset_values": [
+          2222,
+          0,
+          0
+        ],
+        "input": "/tmp/arm32-p10-v7/p10-125.json"
+      },
+      "marker_in_b_digest": true,
+      "a_b_equal": true
+    },
+    {
+      "node_id": "node-126",
+      "source_a": {
+        "role": "sync_peer",
+        "url": "/sync/hello",
+        "node_id": "node-126",
+        "epoch": 1,
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/sync/hello@sync_peer@192.168.20.126:18998",
+        "_source": "on-site",
+        "input": "/tmp/arm32-p10-v7/p10-125.json"
+      },
+      "source_b": {
+        "role": "plc",
+        "url": "/point/list+get",
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/point/list+get@plc@127.0.0.1:18999",
+        "_source": "on-site",
+        "pointset_ids": [
+          1,
+          2,
+          3
+        ],
+        "pointset_values": [
+          2222,
+          0,
+          0
+        ],
+        "input": "/tmp/arm32-p10-v7/p10-126.json"
+      },
+      "marker_in_b_digest": true,
+      "a_b_equal": true
+    },
+    {
+      "node_id": "node-127",
+      "source_a": {
+        "role": "sync_peer",
+        "url": "/sync/hello",
+        "node_id": "node-127",
+        "epoch": 1,
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/sync/hello@sync_peer@192.168.20.127:18998",
+        "_source": "on-site",
+        "input": "/tmp/arm32-p10-v7/p10-126.json"
+      },
+      "source_b": {
+        "role": "plc",
+        "url": "/point/list+get",
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/point/list+get@plc@127.0.0.1:18999",
+        "_source": "on-site",
+        "pointset_ids": [
+          1,
+          2,
+          3
+        ],
+        "pointset_values": [
+          2222,
+          0,
+          0
+        ],
+        "input": "/tmp/arm32-p10-v7/p10-127.json"
+      },
+      "marker_in_b_digest": true,
+      "a_b_equal": true
+    },
+    {
+      "node_id": "node-128",
+      "source_a": {
+        "role": "sync_peer",
+        "url": "/sync/hello",
+        "node_id": "node-128",
+        "epoch": 1,
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/sync/hello@sync_peer@192.168.20.128:18998",
+        "_source": "on-site",
+        "input": "/tmp/arm32-p10-v7/p10-127.json"
+      },
+      "source_b": {
+        "role": "plc",
+        "url": "/point/list+get",
+        "digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "n_points": 3,
+        "provenance": "/point/list+get@plc@127.0.0.1:18999",
+        "_source": "on-site",
+        "pointset_ids": [
+          1,
+          2,
+          3
+        ],
+        "pointset_values": [
+          2222,
+          0,
+          0
+        ],
+        "input": "/tmp/arm32-p10-v7/p10-128.json"
+      },
+      "marker_in_b_digest": true,
+      "a_b_equal": true
+    }
+  ],
+  "selection": {
+    "key": "(epoch desc, node_id lex desc)",
+    "winner_epoch": 1,
+    "winner_node_id": "node-128",
+    "winner_source_b_digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3"
+  },
+  "p10_fields": {
+    "nodes_converged": {
+      "value": true,
+      "_source": "on-site",
+      "reason": "",
+      "derivation_rule": "nodes_converged",
+      "input_sha256s": [
+        "67097da065c3a23ef5b910753043c0ea47e17cd222b7d8cb7fd4299cd5bc37a8",
+        "20a5edd077207c23be2076b1ce8618920f57c2b13cc2db7176b0f62889b820a0",
+        "22f9812eb117e36dd0910dc7fdba2398a0a368aee2d239dcd7ebc52077ee33d2",
+        "f8eb96fe891fde5fa949ddbf3242d241033c3e003d9832dc4eaa3e0d4d895af8",
+        "e811a8a002daef40948d4a668d66e04287c4e6aaae98b6f13c8d470df84db2da",
+        "a9f8c420c4e86362af70b7baafba940b4e666a86678558786d6f4706972d026b"
+      ],
+      "computed_by": "aggregate_p10p11.py"
+    },
+    "terminal_hash": {
+      "value": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+      "_source": "on-site",
+      "reason": "",
+      "derivation_rule": "terminal_hash",
+      "input_sha256s": [
+        "67097da065c3a23ef5b910753043c0ea47e17cd222b7d8cb7fd4299cd5bc37a8",
+        "20a5edd077207c23be2076b1ce8618920f57c2b13cc2db7176b0f62889b820a0",
+        "22f9812eb117e36dd0910dc7fdba2398a0a368aee2d239dcd7ebc52077ee33d2",
+        "f8eb96fe891fde5fa949ddbf3242d241033c3e003d9832dc4eaa3e0d4d895af8",
+        "e811a8a002daef40948d4a668d66e04287c4e6aaae98b6f13c8d470df84db2da",
+        "a9f8c420c4e86362af70b7baafba940b4e666a86678558786d6f4706972d026b"
+      ],
+      "computed_by": "aggregate_p10p11.py"
+    },
+    "dict_max_snapshot_match": {
+      "value": true,
+      "_source": "on-site",
+      "reason": "",
+      "derivation_rule": "dict_max_snapshot_match",
+      "input_sha256s": [
+        "67097da065c3a23ef5b910753043c0ea47e17cd222b7d8cb7fd4299cd5bc37a8",
+        "20a5edd077207c23be2076b1ce8618920f57c2b13cc2db7176b0f62889b820a0",
+        "22f9812eb117e36dd0910dc7fdba2398a0a368aee2d239dcd7ebc52077ee33d2",
+        "f8eb96fe891fde5fa949ddbf3242d241033c3e003d9832dc4eaa3e0d4d895af8",
+        "e811a8a002daef40948d4a668d66e04287c4e6aaae98b6f13c8d470df84db2da",
+        "a9f8c420c4e86362af70b7baafba940b4e666a86678558786d6f4706972d026b"
+      ],
+      "computed_by": "aggregate_p10p11.py"
+    }
+  },
+  "checks": {
+    "node_count": 6,
+    "marker_count": 1,
+    "a_node_count": 6,
+    "winner_epoch": 1,
+    "winner_node_id": "node-128",
+    "winner_source_b_digest": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+    "all_b_equal": true
+  },
+  "failures": []
+}

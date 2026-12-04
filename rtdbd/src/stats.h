@@ -13,6 +13,7 @@
 #ifndef RTDBD_STATS_H_
 #define RTDBD_STATS_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -26,6 +27,32 @@ extern "C" {
 
 /* T4 只读诊断 URL（单一来源；vsoa_adapter 内联分派与 listener 注册共用）。 */
 const char *rtdbd_stats_snapshot_url(void);
+
+/* F3b 诊断：sync 状态只读出口（current/known_max/connector 状态计数）。 */
+typedef struct {
+    uint64_t current_epoch;
+    uint64_t known_max_epoch;
+    uint32_t hello_count;
+    uint32_t peer_state_valid_count;
+    uint32_t pull_decide_true_count;
+    uint32_t pull_full_sent_count;
+    uint32_t connector_n;
+    uint32_t connector_connected_n;
+    uint32_t candidates_n;
+    uint32_t select_ok;
+    uint64_t winner_epoch;
+    uint32_t winner_is_self;
+    uint32_t epoch_restored;
+} rtdbd_sync_stats_t;
+const char *rtdbd_sync_stats_url(void);
+rtdbd_sync_stats_t rtdbd_sync_stats_snapshot(void);
+void rtdbd_sync_stats_set_connector_n(uint32_t n, uint32_t connected_n);
+void rtdbd_sync_stats_set_epoch_restored(bool restored);
+void rtdbd_sync_stats_set_selection(uint32_t candidates_n, bool select_ok,
+                                    uint64_t winner_epoch, bool winner_is_self);
+void rtdbd_sync_stats_update(uint64_t current, uint64_t known_max,
+                             uint32_t hello_count, uint32_t valid_count,
+                             bool decide_true, bool pull_sent);
 const char *rtdbd_stats_defer_url(void);
 const char *rtdbd_stats_notify_gate_url(void);
 

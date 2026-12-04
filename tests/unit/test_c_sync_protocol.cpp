@@ -47,10 +47,10 @@ TEST(SyncProtocol, SnapshotPageCapacityNeverOverflowsResp)
     // 64 points/page × 128B + header ≤ 8192B（不能因 aligned flexible-array 溢出）
     uint32_t cap = rtdbd_sync_page_capacity(1000);
     EXPECT_LE(cap, (RTDBD_SYNC_RESP_MAX - sizeof(indurtdb_point_t)) / sizeof(indurtdb_point_t));
-    EXPECT_EQ(cap, 63u); // (8192-128)/128 = 63
+    EXPECT_EQ(cap, 512u); // P3: 100k/512=196 pages
     EXPECT_EQ(rtdbd_sync_page_capacity(10), 10u);
     EXPECT_EQ(cap * sizeof(indurtdb_point_t) + sizeof(rtdbd_sync_snapshot_resp_t),
-              63u * 128u + 16u);
+              512u * 128u + 16u);
 }
 
 TEST(SyncProtocol, WaitPodRoundTrip)

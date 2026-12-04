@@ -11,6 +11,7 @@
 #include <internal/irt_seqlock.h>
 #include <string.h>
 #include <stdio.h>
+#include <stddef.h>
 #include "core/irt_meta_timeout.h"
 
 void irt_pm_init(irt_pm_t* pm, irt_shm_t* shm) {
@@ -202,9 +203,35 @@ const indurtdb_point_t* irt_pm_peek(irt_pm_t* pm, uint32_t id) {
     return &buf;
 }
 
+/* stats.writes@28 / stats.timeouts@36 在 packed header 中仅 4 字节对齐。
+ * 64-bit __atomic_load_n 在 ARM32 上生成 ldrexd（要求 8 对齐），SylixOS 会内核异常。
+ * 写者已在 seqlock 内普通自增；读侧用 seqlock + 两个 uint32 读拼装，既避免
+ * ldrexd，又保证读到一致快照。write_seq@16 仍为 8 对齐原子访问。 */
+static uint64_t irt_pm_read_stat64(const irt_shm_t* shm, size_t stat_offset)
+{
+    irt_header_t* hdr = irt_shm_header(shm);
+    if (!hdr) return 0u;
+    const unsigned char* base = (const unsigned char*)hdr;
+    for (;;) {
+        uint64_t s0 = __atomic_load_n(&hdr->write_seq, __ATOMIC_ACQUIRE);
+        if (s0 & 1ULL) continue;
+        uint32_t lo, hi;
+        memcpy(&lo, base + stat_offset, sizeof(lo));
+        memcpy(&hi, base + stat_offset + sizeof(lo), sizeof(hi));
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint64_t s1 = __atomic_load_n(&hdr->write_seq, __ATOMIC_ACQUIRE);
+        if (s0 == s1) return ((uint64_t)hi << 32) | lo;
+    }
+}
+
 uint64_t irt_pm_write_count(const irt_pm_t* pm) {
     irt_header_t* hdr = irt_shm_header(pm->shm);
-    return hdr ? __atomic_load_n(&hdr->stats.writes, __ATOMIC_RELAXED) : 0;
+    return hdr ? irt_pm_read_stat64(pm->shm, offsetof(irt_header_t, stats.writes)) : 0;
+}
+
+uint64_t irt_pm_timeout_count(const irt_pm_t* pm) {
+    irt_header_t* hdr = irt_shm_header(pm->shm);
+    return hdr ? irt_pm_read_stat64(pm->shm, offsetof(irt_header_t, stats.timeouts)) : 0;
 }
 
 int irt_pm_check_timeouts(irt_pm_t* pm, uint64_t timeout_ns) {

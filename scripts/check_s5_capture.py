@@ -18,6 +18,7 @@ FORBIDDEN_ON_SITE = {
     "subs_restored", "epoch_before", "epoch_after",
     "partition_duration_s", "stale_epoch_rejected",
 }
+P9_FIELDS = ("rbe_gate_hits", "rbe_gate_misses", "snapshot_done_caps_only", "peer_notify_leak")
 VALID_SRC = {"on-site", "logic-only", "unavailable"}
 
 
@@ -26,8 +27,8 @@ def check_capture(obj):
     if not isinstance(obj, dict):
         return ["top-level must be object"]
     # S5b：F4 分两态（f4-before/f4-after，主机侧比对），兼容 S5 的 f4。
-    if obj.get("mode") not in ("f2", "f3a", "f4", "f4-before", "f4-after", "p10", "f3b"):
-        errs.append("mode must be f2|f3a|f4|f4-before|f4-after|p10|f3b")
+    if obj.get("mode") not in ("f2", "f3a", "f4", "f4-before", "f4-after", "p10", "f3b", "stats"):
+        errs.append("mode must be f2|f3a|f4|f4-before|f4-after|p10|f3b|stats")
     if not obj.get("node_id"):
         errs.append("node_id missing")
     fields = obj.get("fields")
@@ -48,7 +49,10 @@ def check_capture(obj):
             if not ent.get("reason"):
                 errs.append(f"{key}: unavailable missing reason")
         p10_mode = obj.get("mode") in ("p10", "f3b")
+        stats_mode = obj.get("mode") == "stats"
         p10_field = key in ("nodes_converged", "terminal_hash", "dict_max_snapshot_match")
+        if key in P9_FIELDS and stats_mode:
+            continue
         if key in FORBIDDEN_ON_SITE and src != "unavailable" and not (p10_mode and p10_field):
             errs.append(f"{key}: must be unavailable (product semantics insufficient)")
     # P10/P11：反恒真机检——若解除 unavailable 填入 on-site，必须有 A/B 双源 provenance、

@@ -6,27 +6,38 @@
   "items": [
     {
       "id": "P3",
-      "status": "pending",
+      "status": "measured",
       "ctest_case": "Gate_T3_RealFullSnapshot",
       "fixture": "tests/integration/test_vsoa_snapshot.cpp",
-      "fields": {},
-      "evidence": "",
-      "verified_by": "",
-      "verified_at": ""
+      "fields": {
+        "t3_wall_ms": 5074,
+        "t3_rss_sender_kb": 1164,
+        "t3_rss_receiver_kb": 192,
+        "t3_frames": 196,
+        "t3_bytes": 12800000
+      },
+      "evidence": "docs/08-验证记录/v3.12-P3-100k现场取证报告.md",
+      "verified_by": "docs/03-设计文档/reviews/v3.12-P3-100k独立复核.md",
+      "verified_at": "2026-12-04"
     },
     {
       "id": "P6",
-      "status": "pending",
+      "status": "measured",
       "ctest_case": "IR3_DeferredQueueExport",
       "fixture": "tests/integration/test_vsoa_reconnect.cpp",
-      "fields": {},
-      "evidence": "",
-      "verified_by": "",
-      "verified_at": ""
+      "fields": {
+        "deferred_ops": 1,
+        "callback_reconnect_attempts": 0,
+        "sub_rebuild_ok": 2,
+        "caps_reset_ok": 2
+      },
+      "evidence": "docs/08-验证记录/v3.12-P6P9-现场取证报告.md",
+      "verified_by": "docs/03-设计文档/reviews/v3.12-P6P9-现场真值独立复核.md",
+      "verified_at": "2026-12-04"
     },
     {
       "id": "P7",
-      "status": "pending",
+      "status": "measured",
       "ctest_case": "IR2_AuthDeny",
       "fixture": "tests/integration/test_vsoa_auth.cpp",
       "fields": {
@@ -36,14 +47,14 @@
         "deny_non_loopback": 130
       },
       "evidence": "docs/08-验证记录/v3.12-S2b-核验报告.md",
-      "verified_by": "docs/08-验证记录/v3.12-现场取证签名链.md",
-      "verified_at": "2026-11-26"
+      "verified_by": "docs/03-设计文档/reviews/v3.12-P7P8-历史字段独立复核.md",
+      "verified_at": "2026-12-04"
     },
     {
       "id": "P8",
-      "status": "pending",
+      "status": "measured",
       "ctest_case": "IR4_PeersRuntime",
-      "fixture": "tests/integration/test_vsoa_peers.cpp",
+      "fixture": "tests/integration/test_vsoa_peers_admin.cpp",
       "fields": {
         "reject_self": 129,
         "reject_invalid": 129,
@@ -52,38 +63,51 @@
         "old_table_unchanged": 1
       },
       "evidence": "docs/08-验证记录/v3.12-S5d-核验报告.md",
-      "verified_by": "docs/08-验证记录/v3.12-现场取证签名链.md",
-      "verified_at": "2026-11-26"
+      "verified_by": "docs/03-设计文档/reviews/v3.12-P7P8-历史字段独立复核.md",
+      "verified_at": "2026-12-04"
     },
     {
       "id": "P9",
-      "status": "pending",
+      "status": "measured",
       "ctest_case": "IR5_NotifyGateExport",
       "fixture": "tests/integration/test_vsoa_notify.cpp",
-      "fields": {},
-      "evidence": "",
-      "verified_by": "",
-      "verified_at": ""
+      "fields": {
+        "rbe_gate_hits": 4,
+        "rbe_gate_misses": 12,
+        "snapshot_done_caps_only": 2,
+        "peer_notify_leak": 0
+      },
+      "evidence": "docs/08-验证记录/v3.12-P6P9-现场取证报告.md",
+      "verified_by": "docs/03-设计文档/reviews/v3.12-P6P9-现场真值独立复核.md",
+      "verified_at": "2026-12-04"
     },
     {
       "id": "P10",
-      "status": "pending",
+      "status": "measured",
       "ctest_case": "IR7_PartitionConverge",
       "fixture": "tests/integration/test_vsoa_partition.cpp",
-      "fields": {},
-      "evidence": "",
-      "verified_by": "",
-      "verified_at": ""
+      "fields": {
+        "nodes_converged": true,
+        "terminal_hash": "fnv1a64-v1:5b116bfd3f806f45:c0470b1e5d096e30:3",
+        "dict_max_snapshot_match": true
+      },
+      "evidence": "docs/08-验证记录/v3.12-P10-6of6现场取证报告.md",
+      "verified_by": "docs/03-设计文档/reviews/v3.12-P10-6of6独立复核.md",
+      "verified_at": "2026-12-03"
     },
     {
       "id": "P11",
-      "status": "pending",
+      "status": "measured",
       "ctest_case": "IR6_RestartSemantics",
       "fixture": "tests/integration/test_vsoa_restart.cpp",
-      "fields": {},
-      "evidence": "",
-      "verified_by": "",
-      "verified_at": ""
+      "fields": {
+        "proc_restart_no_fullsync": true,
+        "machine_restart_pull_full": true,
+        "digest_match": true
+      },
+      "evidence": "docs/08-验证记录/v3.12-P11-重启语义现场取证报告.md",
+      "verified_by": "docs/03-设计文档/reviews/v3.12-P11-重启语义独立复核.md",
+      "verified_at": "2026-12-04"
     }
   ],
   "unavailable_exempt": [

@@ -1,0 +1,12 @@
+{
+  "run_id": "P3-20261204-142137",
+  "sender_before_kb": 51308,
+  "receiver_before_kb": 51240,
+  "sender_after_kb": 52472,
+  "receiver_after_kb": 51432,
+  "sender_delta_kb": 1164,
+  "receiver_delta_kb": 192,
+  "captured_at_ns": 1796365371795951734,
+  "generator": "scripts/collect_p3_pair.py",
+  "source_ps": "ps-console.txt"
+}

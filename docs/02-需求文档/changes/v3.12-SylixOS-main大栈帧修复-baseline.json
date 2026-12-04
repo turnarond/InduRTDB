@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-02T13:51:32.307705+00:00",
+  "capturedAtNs": 1796219492307704593,
+  "artifacts": [
+    {
+      "path": "v3.12-SylixOS-main大栈帧修复.md",
+      "md5": "0174b30bab37c8dd757c6eb792764178",
+      "size": 3145,
+      "mtimeNs": 1796219483718259530,
+      "birthNs": null
+    }
+  ]
+}

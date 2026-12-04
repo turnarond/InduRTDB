@@ -134,25 +134,41 @@ static void test_fork_attach(const char* instance) {
  *    通过公共 API 无法直接写 header，故本用例验证「重复 open/close 后读写仍可用」
  *    作为最小可证的恢复后一致性；奇数 seq 的字面量推进由 test_c_layout_seqlock 覆盖（Linux 侧）。 */
 static void test_reopen_consistency(const char* instance) {
-    indurtdb_t* a = NULL;
-    indurtdb_cfg_t cfg = { .max_points = 64, .max_subscribers = 8 };
-    if (indurtdb_h_open(&a, instance, &cfg) != 0) {
-        case_result(4, 0, indurtdb_get_last_error());
+    /* 契约修正：owner 的 h_close 会 shm_unlink（POSIX 语义），
+     * 因此"close 后重开仍读到旧值"不是产品承诺。生产保留数据的语义是
+     * indurtdb_detach()（rtdbd fail-fast 场景），故本用例改测 detach→重 attach。 */
+    int ok = 1;
+    char detail[160];
+    indurtdb_point_t p;
+    int rc = 0;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    rc = indurtdb_initialize(instance, 64, 8);
+    if (rc != 0) {
+        snprintf(detail, sizeof(detail), "init rc=%d err=%s", rc, indurtdb_get_last_error());
+        case_result(4, 0, detail);
         return;
     }
-    indurtdb_h_write_double(a, 9, 88.25);
-    indurtdb_h_close(a);
+    indurtdb_write_double(9, 88.25);
+    indurtdb_detach();  /* 保留段，不清点 */
 
-    indurtdb_t* b = NULL;
-    int ok = 1;
-    if (indurtdb_h_open(&b, instance, &cfg) != 0) {
+    rc = indurtdb_initialize(instance, 64, 8);
+    if (rc != 0) {
+        snprintf(detail, sizeof(detail), "reattach rc=%d err=%s", rc, indurtdb_get_last_error());
         ok = 0;
     } else {
-        indurtdb_point_t p;
-        if (indurtdb_h_read_point(b, 9, &p) != 0 || p.value.d < 88.24 || p.value.d > 88.26) ok = 0;
-        indurtdb_h_close(b);
+        memset(&p, 0, sizeof(p));
+        if (indurtdb_read_point(9, &p) != 0 || p.value.d < 88.24 || p.value.d > 88.26) {
+            snprintf(detail, sizeof(detail), "reattach read value=%f err=%s",
+                     p.value.d, indurtdb_get_last_error());
+            ok = 0;
+        } else {
+            snprintf(detail, sizeof(detail), "%s", "detach/reattach readback consistent");
+        }
+        indurtdb_shutdown();
     }
-    case_result(4, ok, ok ? "reopen readback consistent" : "reopen failed");
+    case_result(4, ok, detail);
+#pragma GCC diagnostic pop
 }
 
 /* 5. 多线程并发写（判据 4）：SylixOS 无 fork，改用 3 线程共享句柄各写 40 次，

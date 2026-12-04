@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-02T15:04:07.658988+00:00",
+  "capturedAtNs": 1796223847658988435,
+  "artifacts": [
+    {
+      "path": "v3.12-sync-tick-hello补发顺序修复.md",
+      "md5": "305631e4300fbf2d7f2d5c932b98d342",
+      "size": 2950,
+      "mtimeNs": 1796223838334808552,
+      "birthNs": null
+    }
+  ]
+}

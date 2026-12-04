@@ -793,8 +793,7 @@ uint64_t indurtdb_h_get_write_count(indurtdb_t* h) {
 }
 uint64_t indurtdb_h_get_timeout_count(indurtdb_t* h) {
     if (!h || !__atomic_load_n(&h->initialized, __ATOMIC_ACQUIRE)) return 0;
-    irt_header_t* hdr = irt_shm_header(&h->shm);
-    return hdr ? __atomic_load_n(&hdr->stats.timeouts, __ATOMIC_RELAXED) : 0;
+    return irt_pm_timeout_count(&h->pm);
 }
 uint64_t indurtdb_h_get_scan_skipped(indurtdb_t* h) {
     if (!h || !__atomic_load_n(&h->initialized, __ATOMIC_ACQUIRE)) return 0;

@@ -1,0 +1,8 @@
+192.168.20.123 sender_before:
+PS rtdbd_v12        <orphan>         R       12    12    51308KB     0     0 root
+192.168.20.124 receiver_before:
+PS rtdbd_v12        <orphan>         R      107   107    51240KB     0     0 root
+192.168.20.123 sender_after:
+PS rtdbd_v12        <orphan>         R       12    12    52472KB     0     0 root
+192.168.20.124 receiver_after:
+PS rtdbd_v12        <orphan>         R      107   107    51432KB     0     0 root

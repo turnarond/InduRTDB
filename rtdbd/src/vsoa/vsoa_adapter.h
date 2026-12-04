@@ -102,6 +102,24 @@ typedef struct {
 } rtdbd_defer_stats_pod_t;
 _Static_assert(sizeof(rtdbd_defer_stats_pod_t) == 32u, "defer stats POD must be 32B");
 
+/* F3b 诊断：/stats/sync 只读 POD（内部诊断，不改任何冻结 POD）。 */
+typedef struct {
+    uint64_t current_epoch;
+    uint64_t known_max_epoch;
+    uint32_t hello_count;
+    uint32_t peer_state_valid_count;
+    uint32_t pull_decide_true_count;
+    uint32_t pull_full_sent_count;
+    uint32_t connector_n;
+    uint32_t connector_connected_n;
+    uint32_t candidates_n;
+    uint32_t select_ok;
+    uint64_t winner_epoch;
+    uint32_t winner_is_self;
+    uint32_t epoch_restored;
+} rtdbd_sync_stats_pod_t;
+_Static_assert(sizeof(rtdbd_sync_stats_pod_t) == 64u, "sync stats POD must be 64B");
+
 /* 设置服务端能力配置快照（/caps 用）。由上层（rtdbd 主循环）从运行配置填充。
  * 未设置时 /caps 回 NOT_IMPLEMENTED —— 宁可显式未实现，也不用零值糊弄对端。 */
 void rtdbd_vsoa_adapter_set_cfg(rtdbd_vsoa_adapter_t *a, const rtdbd_dispatch_cfg_t *cfg);

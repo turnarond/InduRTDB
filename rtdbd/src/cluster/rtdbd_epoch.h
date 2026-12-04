@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +54,15 @@ int rtdbd_epoch_key_compare(const rtdbd_epoch_key_t *a, const rtdbd_epoch_key_t 
 
 /* 仅供单测：重置全局状态（非生产 API）。 */
 void rtdbd_epoch_reset_for_test(void);
+
+/* P11 sidecar：instance/epoch/node_id/created_ns 文本格式，纯模块可证伪。 */
+uint32_t rtdbd_epoch_file_format(char *buf, size_t cap, const char *instance,
+                                 uint64_t epoch, const char *node_id, uint64_t created_ns);
+bool rtdbd_epoch_file_parse(const char *text, char *instance, size_t inst_cap,
+                            uint64_t *epoch, char *node_id, size_t node_cap,
+                            uint64_t *created_ns);
+bool rtdbd_epoch_restore_allowed(bool segment_existed, uint64_t persisted_epoch,
+                                 uint64_t current_epoch);
 
 #ifdef __cplusplus
 }

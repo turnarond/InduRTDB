@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-03T17:15:45.938952+00:00",
+  "capturedAtNs": 1796318145938951817,
+  "artifacts": [
+    {
+      "path": "v3.12-P11主机侧派生真值.md",
+      "md5": "8c6cab0f8d5d23eb30e5807ad867c83f",
+      "size": 4431,
+      "mtimeNs": 1796318145824168000,
+      "birthNs": null
+    }
+  ]
+}
