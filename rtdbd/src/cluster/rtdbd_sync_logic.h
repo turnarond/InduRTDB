@@ -36,8 +36,17 @@ uint32_t rtdbd_sync_page_count(uint32_t n_points, uint32_t page_capacity);
  * 胜者非本机"三条件同时成立才拉全量。门1(known_max>current)是防御门——观察点与
  * 候选投影同源时被门2 蕴含；门2(winner>current)是主判据。不得化简为
  * winner<=known_max（observe 同源后近乎恒真，会重新堵死拉取）。 */
+bool rtdbd_pull_page0_due(bool in_flight, uint64_t in_flight_epoch, uint64_t winner_epoch);
 bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
                        uint64_t winner_epoch, bool winner_is_self);
+
+/* F3b 恢复窗口：通用 hello 已通但 peer_state 尚未 valid 时，必须先补发
+ * /sync/hello 建立候选，再进入 pull_decide；否则早退会导致永久不拉。 */
+bool rtdbd_sync_hello_needed(bool hello_ok, bool peer_state_valid);
+
+/* connector 失败 peer 重试判据：从未尝试(last=0)或距上次 >= interval 时重试。 */
+bool rtdbd_connector_retry_due(uint64_t now_ns, uint64_t last_attempt_ns,
+                               uint64_t interval_ns);
 
 /* WAIT ack 阈值：peer_epochs 中 >= min_epoch 的个数即 acks；ok=(acks>=required)。
  * 超时不回滚由 adapter pump 处理（本函数不阻塞、不做超时）。 */

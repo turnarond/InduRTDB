@@ -199,6 +199,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "SylixOS" AND INDURTDB_IS_TOP_LEVEL AND INDURTDB_E
     target_link_libraries(s5_forensics PRIVATE indurtdb
         "-l:libvsoa-client.so" "-l:libvsoa-server.so"
         "-l:libvsoa-parser.so" "-l:libvsoa-json.so")
+    # P6/P9：UDS CAPS + SNAPSHOT_DONE 现场触发 probe（纯 rtdbd 协议，不依赖 VSOA）。
+    add_executable(s5_uds_probe tests/sylixos/s5_uds_probe.c)
+    target_include_directories(s5_uds_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/rtdbd/include)
+    target_link_libraries(s5_uds_probe PRIVATE indurtdb)
 endif()
 
 # --- h-C 设备侧代理（新组件，Linux + SylixOS 双构建，需 VSOA ON）---

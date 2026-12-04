@@ -66,13 +66,25 @@ bool rtdbd_connector_hello_ok(rtdbd_connector_t *c, uint32_t idx);
 bool rtdbd_connector_send_sync_hello(rtdbd_connector_t *c, uint32_t idx);
 const rtdbd_peer_digest_t *rtdbd_connector_peer_state(rtdbd_connector_t *c, uint32_t idx);
 uint32_t rtdbd_connector_n(rtdbd_connector_t *c);
+/** 周期重试未连接 peer（由主循环调用；SDK 限制回调内不可重连）。 */
+void rtdbd_connector_retry_once(rtdbd_connector_t *c, uint64_t interval_ns);
+/** 周期刷新已连接 peer 的 /sync/hello（epoch/digest 变化后让对端 known_max 追上）。 */
+void rtdbd_connector_refresh_once(rtdbd_connector_t *c, uint64_t interval_ns);
+/** 当前已连接 peer 数（诊断）。 */
+uint32_t rtdbd_connector_connected_n(const rtdbd_connector_t *c);
 /** P10/P11：设置拉全量收齐后的 apply 回调（由 rtdbd.c 注入 S5e apply，避免 connector 依赖 handle）。 */
 typedef void (*rtdbd_connector_pull_apply_fn)(void *ctx, const uint32_t *ids,
                                               const indurtdb_point_t *pts, uint32_t count,
                                               uint64_t epoch);
 void rtdbd_connector_set_pull_apply(rtdbd_connector_pull_apply_fn fn, void *ctx);
 /** 发 /sync/snapshot/full 分页拉取（page_index 由调用方逐页递增）。 */
-bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t page_index);
+bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t page_index,
+                               uint64_t epoch_hint);
+bool rtdbd_connector_pull_page_pending(const rtdbd_connector_t *c);
+bool rtdbd_connector_pull_window_open(const rtdbd_connector_t *c, uint32_t max_pages);
+bool rtdbd_connector_pull_in_flight(const rtdbd_connector_t *c);
+uint64_t rtdbd_connector_pull_epoch(const rtdbd_connector_t *c);
+uint32_t rtdbd_connector_pull_next_page(const rtdbd_connector_t *c);
 int  rtdbd_connector_fds(rtdbd_connector_t *c, fd_set *rfds); /* 返回并入 fd 数 */
 void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds);
 

@@ -562,14 +562,19 @@ def main():
         r = run("check_api_count.py", ["--self-test"])
         failed += check(r.returncode == 0, "api count planned-ledger self-test passes")
 
-        # B 段数字落库校验器：pending 台账须 FAIL，全 measured 且字段非空才 PASS
-        r = run("check_release_conditions.py", ["--ledger",
-                str(HERE.parent / "docs/08-验证记录/v3.12-B段数字落库.json"), "--json"])
+        # B 段数字落库校验器：pending 坏样本须 FAIL，全 measured 且字段非空的真实台账须 PASS。
+        # 坏样本用临时文件构造，不能依赖仓库台账恰好处于 pending（否则取证完成后自测会假红）。
+        pending_ledger = d / "pending-b-ledger.json"
+        pending_ledger.write_text(json.dumps({"schema": 1, "status": "pending", "items": [
+            {"id": i, "status": "pending", "ctest_case": f"IR_{i}", "fields": {},
+             "evidence": "", "verified_by": "", "verified_at": ""}
+            for i in ("P3", "P6", "P7", "P8", "P9", "P10", "P11")]}), encoding="utf-8")
+        r = run("check_release_conditions.py", ["--ledger", str(pending_ledger), "--json"])
         failed += check(r.returncode != 0 and result_ok(r) is False,
                         "pending B-segment numbers ledger rejected")
         r = run("check_release_conditions.py", ["--json"])
-        failed += check(r.returncode != 0 and result_ok(r) is False,
-                        "B-segment checker fails on real pending ledger by default")
+        failed += check(r.returncode == 0 and result_ok(r) is True,
+                        "complete real B-segment ledger passes by default")
         r = run("check_release_conditions.py", ["--self-test"])
         failed += check(r.returncode == 0, "B-segment checker self-test passes")
 

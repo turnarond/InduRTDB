@@ -54,6 +54,7 @@ const indurtdb_point_t* irt_pm_peek(irt_pm_t* pm, uint32_t id);
 /* 校验与统计 */
 bool     irt_pm_validate_id(const irt_pm_t* pm, uint32_t id);
 uint64_t irt_pm_write_count(const irt_pm_t* pm);
+uint64_t irt_pm_timeout_count(const irt_pm_t* pm);
 
 /* 超时检测: 扫描所有点位, 将超过 timeout_ns 未更新的点位标记为 QUALITY_TIMEOUT.
  * 返回本次检测到的超时点数. timeout_ns=0 则跳过. */

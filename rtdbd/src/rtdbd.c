@@ -7,12 +7,14 @@
  * 待 T1 实现提交后替换为真实写入路径（串行写 + 鉴权 + 审计）。
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -35,8 +37,6 @@
 #include "vsoa/vsoa_adapter.h"
 #include "vsoa/vsoa_connector.h" /* S2b：peer connector fd 合并 */
 #include "cluster/rtdbd_select_source.h" /* P10/P11：选源 */
-#include "cluster/rtdbd_epoch.h" /* P10/P11：本机 epoch */
-#include "cluster/rtdbd_sync_logic.h" /* epoch 分离：rtdbd_pull_decide 纯判据 */
 #include "cluster/rtdbd_snapshot_apply.h" /* P10/P11：S5e apply */
 #include <arpa/inet.h>    /* S2b：--vsoa-bind 具体 IPv4 校验 */
 #include <sys/select.h>   /* FD_SETSIZE / fd_set：§8.3-3 单线程统一 poll 用 */
@@ -46,6 +46,8 @@
 #include "logbuf.h"
 #include "session/rtdbd_session.h"
 #include "subtab.h"
+#include "cluster/rtdbd_epoch.h" /* P10/P11：epoch + sidecar */
+#include "cluster/rtdbd_sync_logic.h" /* epoch 分离：rtdbd_pull_decide 纯判据 */
 #include "stats.h"
 
 /* 线结构 rtdbd_meta_payload_t 与库结构 indurtdb_meta_t 必须逐字节同尺寸，
@@ -93,6 +95,7 @@ static indurtdb_t* g_h = NULL;
 /* ---- v3.12 M3.3 方案 A（§8.3-3 题 3）：VSOA adapter 接入生产主循环 ----
  * OFF 构建下以下代码全部被预处理裁掉，行为零变化。 */
 static const char* g_sync_node_id_global = NULL; /* P10/P11：sync_tick 用（OFF 构建 case 1009 也赋值） */
+static const char* g_epoch_file = NULL; /* P11：epoch sidecar（OFF/ON 构建均可用） */
 #ifdef INDURTDB_ENABLE_VSOA
 static rtdbd_vsoa_adapter_t* g_vsoa = NULL;
 static rtdbd_vsoa_adapter_t* g_vsoa_peer = NULL; /* S2c：sync_peer 专用 server */
@@ -105,7 +108,9 @@ static const char* g_vsoa_peer_port_file = NULL;
 static const char* g_vsoa_peer_token_file = NULL;
 static const char* g_peer_token = NULL;  /* S2b：connector sync_peer token（运行时传入，不入文档） */
 static const char* g_peer_service = NULL;
-static const char* g_pull_evidence_file = NULL; /* P10/P11：拉全量文件证据路径 */
+static const char* g_pull_evidence_file = NULL;
+static char g_pull_source_node_id[64] = {0};
+static uint64_t g_pull_source_epoch = 0u; /* P10/P11：拉全量文件证据路径 */
 #ifdef INDURTDB_ENABLE_VSOA
 static rtdbd_connector_t* g_connector = NULL; /* S2b：peer connector（主循环 fd 合并） */
 #endif
@@ -817,13 +822,24 @@ static int rtdbd_validate_config(indurtdb_t* h, uint32_t* bad_id,
 }
 
 /* 取对端进程凭据（pid / uid），用于鉴权与审计 */
-static int peer_cred(int fd, uint32_t* pid, uint32_t* uid){
+static int peer_cred(int fd, uint32_t* pid, uint32_t* uid)
+{
+#ifdef INDURTDB_OS_SYLIXOS
+    /* SylixOS 无 SO_PEERCRED：UDS 本机连接按 token/策略层鉴权，
+     * 凭据
+     * 仅用于审计来源标识，不能因为取不到就关闭连接（否则所有 UDS 命令无响应）。 */
+    (void)fd;
+    *pid = 0u;
+    *uid = 0u;
+    return 0;
+#else
     struct ucred cr;
     socklen_t    len = sizeof(cr);
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) != 0) return -1;
     *pid = (uint32_t)cr.pid;
     *uid = (uint32_t)cr.uid;
     return 0;
+#endif
 }
 
 static int conn_peer_cred(const rtdbd_conn_t* c, uint32_t* pid, uint32_t* uid)
@@ -2075,6 +2091,7 @@ static void usage(FILE* out, const char* prog)
             "      --vsoa-port-file PATH 写入实际绑定端口（便于端口发现）\n"
             "      --vsoa-token-file PATH 预共享 token 表（token uid partition service_id role）\n"
 #endif
+            "      --epoch-file PATH    共享内存 epoch sidecar（进程重启恢复）\n"
             "  -h, --help                 显示本帮助\n",
             prog ? prog : "rtdbd");
 }
@@ -2201,6 +2218,14 @@ static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
                         "P10/P11 pull_full applied=%u failed=%u epoch=%llu",
                         (unsigned)applied, (unsigned)failed, (unsigned long long)epoch);
+        if (g_pull_evidence_file) {
+            char js[512];
+            if (rtdbd_pull_evidence_json(g_pull_source_node_id[0] ? g_pull_source_node_id : "unknown",
+                                         epoch, applied, js, sizeof(js))) {
+                FILE* f = fopen(g_pull_evidence_file, "w");
+                if (f) { fputs(js, f); fputc('\n', f); fclose(f); }
+            }
+        }
     }
 }
 #endif
@@ -2211,6 +2236,21 @@ static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
 static void rtdbd_p10p11_sync_tick(void)
 {
     if (!g_connector || !g_vsoa) return;
+    /* F3b 恢复窗口：先补发 hello 建立候选，再判据/拉取。
+     * 旧顺序在 pull_decide 早退后才补发，peer_state 未 valid 时永远到不了补发。 */
+    for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
+        const rtdbd_peer_digest_t *st = rtdbd_connector_peer_state(g_connector, i);
+        if (rtdbd_sync_hello_needed(rtdbd_connector_hello_ok(g_connector, i),
+                                    st && st->valid))
+            (void)rtdbd_connector_send_sync_hello(g_connector, i);
+    }
+
+    uint32_t hello_count = 0u, valid_count = 0u;
+    for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
+        const rtdbd_peer_digest_t *st0 = rtdbd_connector_peer_state(g_connector, i);
+        if (rtdbd_connector_hello_ok(g_connector, i)) hello_count++;
+        if (st0 && st0->valid) valid_count++;
+    }
     rtdbd_peer_digest_t passive[8] = {}, active[8] = {};
     uint32_t np = rtdbd_vsoa_adapter_peer_digests(g_vsoa, passive, 8u);
     if (g_vsoa_peer) np += rtdbd_vsoa_adapter_peer_digests(g_vsoa_peer, passive + np, 8u - np);
@@ -2222,34 +2262,43 @@ static void rtdbd_p10p11_sync_tick(void)
     rtdbd_source_candidate_t cands[16] = {};
     const char *self = g_sync_node_id_global ? g_sync_node_id_global : "";
     uint32_t nc = rtdbd_sync_candidates_merge(passive, np, active, na, cands, 16u, self);
+    rtdbd_sync_stats_set_selection(nc, false, 0u, false);
     if (nc == 0u) return;
     rtdbd_source_result_t res;
     if (!rtdbd_select_source(cands, nc, &res, NULL)) return;
+    rtdbd_sync_stats_set_selection(nc, true, res.winner_epoch,
+                                   strcmp(res.winner_node_id, self) == 0);
     /* 两门 + 非本机（纯判据函数可单测可证伪）：门1 known_max>current 防御观察点遗漏，
      * 门2 winner>current 主判据；不得化简为 winner<=known_max（会重新堵死拉取）。 */
-    if (!rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
-                           res.winner_epoch, strcmp(res.winner_node_id, self) == 0)) return;
-    /* 首轮：对未发 sync hello 的 peer 发起（回包在后续 tick 进候选）。 */
-    for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
-        if (rtdbd_connector_hello_ok(g_connector, i) &&
-            !rtdbd_connector_peer_state(g_connector, i)->valid)
-            (void)rtdbd_connector_send_sync_hello(g_connector, i);
-    }
+    const bool decide = rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
+                                          res.winner_epoch, strcmp(res.winner_node_id, self) == 0);
+    rtdbd_sync_stats_update(rtdbd_epoch_current(), rtdbd_epoch_known_max(),
+                            hello_count, valid_count, decide, false);
+    if (!decide) return;
     /* 主动拉全量：找 winner 对应 peer，发 page 0（多页由回调内 apply_absorb 重组）。 */
     for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
         const rtdbd_peer_digest_t *st = rtdbd_connector_peer_state(g_connector, i);
         if (st && st->valid && strcmp(st->node_id, res.winner_node_id) == 0) {
-            (void)rtdbd_connector_pull_full(g_connector, i, 0u);
+            const bool page0_due = rtdbd_pull_page0_due(
+                rtdbd_connector_pull_in_flight(g_connector),
+                rtdbd_connector_pull_epoch(g_connector), res.winner_epoch);
+            if (page0_due) {
+                (void)rtdbd_connector_pull_full(g_connector, i, 0u, res.winner_epoch);
+            }
+            /* 补足 in-flight 窗口：一帧内可发多页，避免每轮只推进一页导致 T3 墙钟超标。 */
+            for (uint32_t k = 0u; k < 32u; ++k) {
+                if (!rtdbd_connector_pull_in_flight(g_connector) ||
+                    !rtdbd_connector_pull_window_open(g_connector, 32u)) break;
+                (void)rtdbd_connector_pull_full(g_connector, i,
+                                                 rtdbd_connector_pull_next_page(g_connector),
+                                                 res.winner_epoch);
+            }
+            strncpy(g_pull_source_node_id, res.winner_node_id, sizeof(g_pull_source_node_id) - 1u);
+            g_pull_source_node_id[sizeof(g_pull_source_node_id) - 1u] = '\0';
+            g_pull_source_epoch = res.winner_epoch;
+            rtdbd_sync_stats_update(rtdbd_epoch_current(), rtdbd_epoch_known_max(),
+                                    hello_count, valid_count, true, true);
             break;
-        }
-    }
-    /* 文件证据：胜者存在即记录（applied 以实际回调为准，此处仅记源/epoch）。 */
-    if (g_pull_evidence_file) {
-        char js[512];
-        if (rtdbd_pull_evidence_json(res.winner_node_id, res.winner_epoch, 0u,
-                                     js, sizeof(js))) {
-            FILE *f = fopen(g_pull_evidence_file, "w");
-            if (f) { fputs(js, f); fputc('\n', f); fclose(f); }
         }
     }
 }
@@ -2347,6 +2396,7 @@ int main(int argc, char** argv)
         {"peer-token",     required_argument, 0, 1011},
         {"peer-service",   required_argument, 0, 1012},
         {"pull-evidence-file", required_argument, 0, 1013},
+        {"epoch-file", required_argument, 0, 1017},
 #endif
         {"help",       no_argument,       0, 'h'},
         {0, 0, 0, 0}
@@ -2427,6 +2477,7 @@ int main(int argc, char** argv)
         case 1016: g_vsoa_peer_token_file = optarg; break;
         case 1012: g_peer_service = optarg; break;
         case 1013: g_pull_evidence_file = optarg; break;
+        case 1017: g_epoch_file = optarg; break;
         case 1010:
             {
                 struct in_addr a;
@@ -2520,7 +2571,7 @@ int main(int argc, char** argv)
     signal(SIGTERM, on_signal);
     signal(SIGUSR1, on_signal);   /* v3.7 B1：请求 dump 运行统计 */
 
-    irt_policy_t policy;
+    static irt_policy_t policy;
     irt_policy_init(&policy);
     if (policy_path) {
         uint32_t pline = 0;
@@ -2554,12 +2605,12 @@ int main(int argc, char** argv)
         }
     }
 
-    irt_audit_t audit;
+    static irt_audit_t audit;
     irt_audit_init(&audit);
 
     /* ---- v3.9 T5：解析分区白名单/别名（与点位同文件的 `points:` 之前键）。
      * 与 policy / 点位段同一 fail-fast 约定：格式错误 → exit 2（保留段）。 ---- */
-    rtdbd_conf_t conf;
+    static rtdbd_conf_t conf;
     if (config_path) {
         uint32_t cline = 0;
         if (rtdbd_conf_load(&conf, config_path, &cline) != 0) {
@@ -2623,10 +2674,40 @@ int main(int argc, char** argv)
     cfg.max_points      = max_points;
     /* v3.10 D7：段订阅者槽位固定 RTDBD_MAX_CLIENTS，与 --max-subs（每连接上限）无关。 */
     cfg.max_subscribers = RTDBD_MAX_CLIENTS;
+    /* P11：检测共享内存段是否已在（owner=新建、attach=进程重启段仍在）。 */
+    char shm_name[128] = {0};
+    snprintf(shm_name, sizeof(shm_name), "/indurtdb_%s", instance);
+    int probe_fd = shm_open(shm_name, O_RDONLY, 0);
+    const bool segment_existed = (probe_fd >= 0);
+    if (probe_fd >= 0) close(probe_fd);
+
     if (indurtdb_h_open(&g_h, instance, &cfg) != 0) {
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
                         "rtdbd: indurtdb_h_open failed: %s", indurtdb_get_last_error());
         return RTDBD_EXIT_SHM;
+    }
+
+    /* P11：仅 attach 既有段时恢复 sidecar epoch；整机重启新建段忽略旧 sidecar。 */
+    if (g_epoch_file && segment_existed) {
+        FILE* ef = fopen(g_epoch_file, "r");
+        if (ef) {
+            char text[512] = {0};
+            size_t got = fread(text, 1u, sizeof(text) - 1u, ef);
+            if (got == 0u) { text[0] = '\0'; }
+            fclose(ef);
+            char einst[64] = {0}, enode[64] = {0};
+            uint64_t eepoch = 0u, ecreated = 0u;
+            if (rtdbd_epoch_file_parse(text, einst, sizeof(einst), &eepoch,
+                                       enode, sizeof(enode), &ecreated) &&
+                strcmp(einst, instance) == 0 &&
+                rtdbd_epoch_restore_allowed(true, eepoch, rtdbd_epoch_current())) {
+                rtdbd_epoch_advance_to(eepoch);
+                rtdbd_sync_stats_set_epoch_restored(true);
+                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                                "P11 epoch restored=%llu from %s",
+                                (unsigned long long)eepoch, g_epoch_file);
+            }
+        }
     }
 
     /* ---- B3 fail-fast 阶段 2/3：点位配置校验 ----
@@ -2728,7 +2809,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    struct sockaddr_un addr;
+    static struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
@@ -2760,7 +2841,7 @@ int main(int argc, char** argv)
      * 本阶段只提供「双栈可达 + 单线程统一 poll」，不默认放行写。 */
 #ifdef INDURTDB_ENABLE_VSOA
     if (g_vsoa_enabled) {
-        rtdbd_vsoa_handler_t vh;
+        static rtdbd_vsoa_handler_t vh;
         vh.handle = vsoa_main_handler;
         vh.ctx    = NULL;
         g_vsoa = rtdbd_vsoa_adapter_create(&vh);
@@ -2768,7 +2849,7 @@ int main(int argc, char** argv)
             fprintf(stderr, "rtdbd: failed to create VSOA adapter\n");
             return RTDBD_EXIT_ERROR;
         }
-        rtdbd_dispatch_cfg_t vcfg;
+        static rtdbd_dispatch_cfg_t vcfg;
         memset(&vcfg, 0, sizeof(vcfg));
         vcfg.max_clients          = g_max_clients;
         vcfg.initial_clients      = g_initial_clients;
@@ -2803,10 +2884,14 @@ int main(int argc, char** argv)
                 fclose(pf);
                 rtdbd_connector_peer_t peers[8] = {};
                 uint32_t np = rtdbd_connector_parse_peers(peers_text, got, peers, 8u, g_vsoa_bind);
+                fprintf(stderr, "rtdbd connector: parsed %u peers from %s\n", (unsigned)np, peers_file_path);
                 if (np > 0u) {
                     g_connector = rtdbd_connector_create(peers, np,
                                                          g_peer_token, g_peer_service);
+                    fprintf(stderr, "rtdbd connector: create %s\n", g_connector ? "OK" : "FAIL");
                     if (g_connector) rtdbd_connector_set_pull_apply(rtdbd_pull_apply_cb, NULL);
+                    rtdbd_sync_stats_set_connector_n(g_connector ? rtdbd_connector_n(g_connector) : 0u,
+                                                         g_connector ? rtdbd_connector_connected_n(g_connector) : 0u);
                 }
             }
         }
@@ -2928,7 +3013,11 @@ int main(int argc, char** argv)
             ++nfds;
         }
 #endif
-        int ready = poll(fds, (nfds_t)nfds, 500);
+        int poll_ms = 500;
+#ifdef INDURTDB_ENABLE_VSOA
+        if (g_connector && rtdbd_connector_pull_in_flight(g_connector)) poll_ms = 5;
+#endif
+        int ready = poll(fds, (nfds_t)nfds, poll_ms);
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
@@ -3060,7 +3149,20 @@ int main(int argc, char** argv)
         /* S2：WAIT 延迟表 pump——回调内只登记、此处非阻塞回写（终验 P0-1）。 */
         if (g_vsoa) rtdbd_vsoa_adapter_wait_pump(g_vsoa);
         if (g_vsoa_peer) rtdbd_vsoa_adapter_wait_pump(g_vsoa_peer); /* S2c：双 adapter 均 pump */
+        rtdbd_connector_retry_once(g_connector, 2000000000ULL); /* 2s retry failed peers */
+        rtdbd_connector_refresh_once(g_connector, 5000000000ULL); /* 5s refresh epoch/digest */
+        rtdbd_sync_stats_set_connector_n(g_connector ? rtdbd_connector_n(g_connector) : 0u,
+                                         g_connector ? rtdbd_connector_connected_n(g_connector) : 0u);
         rtdbd_p10p11_sync_tick(); /* P10/P11：选源 + 拉全量文件证据（非阻塞） */
+        if (g_epoch_file) {
+            char js[256] = {0};
+            const uint64_t now = (uint64_t)time(NULL) * 1000000000ull;
+            if (rtdbd_epoch_file_format(js, sizeof(js), instance, rtdbd_epoch_current(),
+                                        sync_node_id ? sync_node_id : "", now)) {
+                FILE* ef = fopen(g_epoch_file, "w");
+                if (ef) { fputs(js, ef); fclose(ef); }
+            }
+        }
 #endif
     }
 

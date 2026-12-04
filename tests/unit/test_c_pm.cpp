@@ -189,3 +189,14 @@ TEST_F(CPmTest, CheckTimeoutsPreservesLimitAndDoesNotRepeat)
 
     EXPECT_EQ(irt_pm_check_timeouts(&pm_, 0), 0);
 }
+
+/* ARM32 未对齐统计读：seqlock 保护下的 uint32 分段读，不生成 ldrexd。 */
+TEST_F(CPmTest, UnalignedStatsReadUsesSplitLoad)
+{
+    irt_header_t* hdr = irt_shm_header(&shm_);
+    ASSERT_NE(hdr, nullptr);
+    hdr->stats.writes = 0x0000000200000001ull;
+    hdr->stats.timeouts = 0x0000000400000003ull;
+    EXPECT_EQ(irt_pm_write_count(&pm_), 0x0000000200000001ull);
+    EXPECT_EQ(irt_pm_timeout_count(&pm_), 0x0000000400000003ull);
+}
