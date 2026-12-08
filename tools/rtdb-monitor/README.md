@@ -124,6 +124,40 @@ uvicorn app:app --host 127.0.0.1 --port 8080
 浏览器菜单「PLC 总览」显示各节点在线状态、epoch、peer 连接、pull 次数、
 帧/点数、墙钟、RBE/defer 计数。该视图只读，不新增写端点。
 
+### 设备侧部署（PLC）
+
+用仓内部署工具把「VSOA FULL rtdbd + rtdbd-device-agent」下发到 PLC：
+
+```bash
+# 交叉构建（ARM32 SylixOS）
+cmake -S . -B build-sylixos-arm32 -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=<sylixos.toolchain.cmake> \
+  -DINDURTDB_ENABLE_VSOA=ON -DINDURTDB_BUILD_AGENT=ON \
+  -DVSOA_SDK_ROOT=<vsoa-sdk> -DVSOA_LIB_SUBDIR=lib/sylixos/arm
+cmake --build build-sylixos-arm32 -j$(nproc)
+
+# 凭据目录（仓库外，不入库；6 个文件）
+#   tokens.txt  agent_passwd  tok_ro  tok_admin  policy.txt  points.yaml
+#   tokens.txt 每行：<token值> <uid> <partition> <service_id> <role>
+#   service_id 必须与代理 hello 逐字一致：agent-ro(plc) / agent-admin(sync_admin)
+python3 scripts/deploy_monitor.py --hosts 192.168.20.125 \
+  --credentials-dir ~/.config/indurtdb/monitor \
+  --bin-dir build-sylixos-arm32 --action deploy --hold
+```
+
+要点：
+
+- **凭据不进命令行**：代理口令走 `--agent-passwd-file`，两个预共享 token 走
+  `--token-ro-file` / `--token-admin-file`；板上 `ps` 看不到 token 值。
+- **实例隔离**：默认 rtdbd 实例 `s5mon`（共享内存段 `/dev/shm/indurtdb_s5mon`），
+  与长稳用的 `s5soak` 互不干扰；部署命令不清理任何既有段。
+- **板端 shell 不支持后台 `&`**：rtdbd 与代理各占一条常驻 telnet 会话、各自前台运行，
+  故部署工具需要 `--hold` 常驻；会话断了板上进程即被回收。
+- **端口**：代理对外 `18997`（绑该板管理网卡 IP）；rtdbd 的 VSOA admin 端口 `18999`
+  恒绑 loopback，PC 侧不可直连（这是设计约束，不是故障）。
+- 巡检：`python3 scripts/deploy_monitor.py --hosts <ip,...> --action status|verify`
+  （`verify` 会调 PC 侧探针做只读 stats 往返）。
+
 ## 限制（v1）
 
 - 字符串点位写值受 8B `value_bits` 负载限制，未支持（读值仍可用 `value_str`）。

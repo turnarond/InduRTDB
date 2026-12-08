@@ -420,6 +420,26 @@ if(INDURTDB_ENABLE_VSOA)
             BUILD_RPATH "${VSOA_SDK_ROOT}/${VSOA_LIB_SUBDIR}"
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
         add_test(NAME test_hc_agent_e2e COMMAND test_hc_agent_e2e)
+
+        # ---- h-C 代理 CLI 凭据注入黑盒（跑真实 rtdbd-device-agent 二进制）----
+        # 代理目标在顶层 CMakeLists 中于 tests/ 之后定义，故此处不能 add_dependencies，
+        # 用 AGENT_BIN 绝对路径 + ctest 前全量构建保证产物就位。
+        add_executable(test_hc_agent_cli test_hc_agent_cli.cpp)
+        target_include_directories(test_hc_agent_cli PRIVATE
+            ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
+            ${VSOA_SDK_ROOT}/include ${VSOA_SDK_ROOT}/include/libvsoa)
+        target_link_directories(test_hc_agent_cli PRIVATE ${VSOA_SDK_ROOT}/${VSOA_LIB_SUBDIR})
+        target_link_libraries(test_hc_agent_cli PRIVATE GTest::gtest GTest::gtest_main
+            "-l:libvsoa-client.so" "-l:libvsoa-parser.so" "-l:libvsoa-json.so")
+        target_link_options(test_hc_agent_cli PRIVATE "LINKER:--disable-new-dtags")
+        target_compile_definitions(test_hc_agent_cli PRIVATE
+            _GNU_SOURCE
+            AGENT_BIN="${CMAKE_BINARY_DIR}/rtdbd-device-agent"
+            RTDBD_BIN="${CMAKE_BINARY_DIR}/rtdbd/rtdbd")
+        set_target_properties(test_hc_agent_cli PROPERTIES
+            BUILD_RPATH "${VSOA_SDK_ROOT}/${VSOA_LIB_SUBDIR}"
+            CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+        add_test(NAME test_hc_agent_cli COMMAND test_hc_agent_cli)
     endif()
 
     # ---- v3.12 M3.3 方案 A：单线程统一 poll 主循环（真实 rtdbd 双栈可达）----

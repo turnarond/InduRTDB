@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-08T03:34:59.627991+00:00",
+  "capturedAtNs": 1796700899627991497,
+  "artifacts": [
+    {
+      "path": "v3.12-设备代理状态转发与集中监控.md",
+      "md5": "e5ac1ec1acbd19150a16c692ee0c348c",
+      "size": 5232,
+      "mtimeNs": 1796700895696602123,
+      "birthNs": null
+    },
+    {
+      "path": "../../03-设计文档/reviews/v3.12-多PLC集中监控独立复核.md",
+      "md5": "2636a2a6dacc63eb6d04858976b4a449",
+      "size": 1431,
+      "mtimeNs": 1796700551485916001,
+      "birthNs": null
+    }
+  ]
+}

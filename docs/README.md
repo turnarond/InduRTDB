@@ -74,6 +74,8 @@
 
 > **2026-12-02 ARM32 现场产物与单板 smoke**：[`ARM32现场产物构建报告`](./08-验证记录/v3.12-ARM32现场产物构建报告.md) + [`ARM32未对齐统计读修复报告`](./08-验证记录/v3.12-ARM32未对齐统计读修复-实施与验证报告.md)。M580CN 现场改为 192.168.20.123–128 ARM32 用户态；ARM32 rtdbd/s5_forensics/sylixos_smoke 交叉零警告，`.127` 单板 smoke PASS（4 passed, 1 N/A）。诊断模式 API 未在 VSOA 80/3000 上找到，`.123` 恢复但仅 80/3000，`.124/.126/.128` 未开管理端口，**未取 6/6 现场真值，发布门 FAIL 7**。
 
+> **2026-12-08 多 PLC 集中监控现场部署**：[`v3.12-多PLC集中监控实现报告`](./08-验证记录/v3.12-多PLC集中监控实现报告.md) + [`v3.12-多PLC现场部署报告`](./08-验证记录/v3.12-多PLC现场部署报告.md)。变更卡 [`v3.12-设备代理状态转发与集中监控`](./02-需求文档/changes/v3.12-设备代理状态转发与集中监控.md)。6 台 ARM32 PLC（192.168.20.123–128）部署「VSOA FULL rtdbd + rtdbd-device-agent」栈，PC 侧 `rtdb_fleet_probe` + FastAPI `/api/fleet` 实测 **5/6 常驻**（`.124` 为不同板型，起共享内存实例后约 1 分钟被板端回收，早于本次部署即已出现同现象，不计入）；代理 token 改文件注入（`--token-ro-file`/`--token-admin-file`），板端 `/proc/<pid>/cmdline` 实测 6/6 不含 token 值。新增部署工具 `scripts/deploy_monitor.py`（deploy/status/verify/stop，`--json` + `--self-test`）与 ON-only 黑盒测试 `tests/integration/test_hc_agent_cli.cpp`。**只读监控栈，未触写权威路径/UDS opcode/共享内存 ABI/角色表**。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`

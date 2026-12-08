@@ -28,6 +28,15 @@
 #include "cluster/rtdbd_digest.h"        /* S3：本机摘要类型 */
 #include "cluster/rtdbd_select_source.h" /* S3：逻辑选源候选/结果类型（单向依赖） */
 
+/* 静态断言跨语言约定（与 src/internal/irt_types.h 一致）：C++ TU 只能用
+ * static_assert（C++11），_Static_assert 是 C11 关键字，g++ ≥13 直接报错。
+ * 本头会被 tests/integration 的 C++ 用例直接包含，故必须双分支。 */
+#ifdef __cplusplus
+#define RTDBD_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define RTDBD_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -91,7 +100,7 @@ typedef struct {
     uint64_t bytes;
     uint64_t point_count;
 } rtdbd_snapshot_stats_pod_t;
-_Static_assert(sizeof(rtdbd_snapshot_stats_pod_t) == 32u, "snapshot stats POD must be 32B");
+RTDBD_STATIC_ASSERT(sizeof(rtdbd_snapshot_stats_pod_t) == 32u, "snapshot stats POD must be 32B");
 
 /* T4b/P6：/stats/defer 只读诊断 POD（独立新增，不改任何冻结 POD）。 */
 typedef struct {
@@ -100,7 +109,7 @@ typedef struct {
     uint64_t sub_rebuild_ok;
     uint64_t caps_reset_ok;
 } rtdbd_defer_stats_pod_t;
-_Static_assert(sizeof(rtdbd_defer_stats_pod_t) == 32u, "defer stats POD must be 32B");
+RTDBD_STATIC_ASSERT(sizeof(rtdbd_defer_stats_pod_t) == 32u, "defer stats POD must be 32B");
 
 /* F3b 诊断：/stats/sync 只读 POD（内部诊断，不改任何冻结 POD）。 */
 typedef struct {
@@ -118,7 +127,7 @@ typedef struct {
     uint32_t winner_is_self;
     uint32_t epoch_restored;
 } rtdbd_sync_stats_pod_t;
-_Static_assert(sizeof(rtdbd_sync_stats_pod_t) == 64u, "sync stats POD must be 64B");
+RTDBD_STATIC_ASSERT(sizeof(rtdbd_sync_stats_pod_t) == 64u, "sync stats POD must be 64B");
 
 /* 设置服务端能力配置快照（/caps 用）。由上层（rtdbd 主循环）从运行配置填充。
  * 未设置时 /caps 回 NOT_IMPLEMENTED —— 宁可显式未实现，也不用零值糊弄对端。 */
