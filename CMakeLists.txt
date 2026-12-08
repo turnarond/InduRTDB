@@ -176,6 +176,9 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "SylixOS" AND INDURTDB_IS_TOP_LEVEL)
     add_executable(sylixos_smoke tests/sylixos/sylixos_smoke.c)
     target_link_libraries(sylixos_smoke PRIVATE indurtdb)
+    # 现场长稳：SylixOS 无 fork，使用单进程多线程 soak。
+    add_executable(sylixos_soak tests/sylixos/sylixos_soak.c)
+    target_link_libraries(sylixos_soak PRIVATE indurtdb)
 endif()
 # G2 VSOA e2e harness：仅 VSOA ON 构建，链 VSOA client API（e2e client 端）
 if(CMAKE_SYSTEM_NAME STREQUAL "SylixOS" AND INDURTDB_IS_TOP_LEVEL AND INDURTDB_ENABLE_VSOA)
@@ -216,7 +219,8 @@ if(INDURTDB_BUILD_AGENT AND INDURTDB_ENABLE_VSOA AND INDURTDB_IS_TOP_LEVEL)
         rtdbd/src/rtdbd_conf.c
         rtdbd/src/stats.c
         rtdbd/src/subtab.c
-        rtdbd/src/logbuf.c)
+        rtdbd/src/logbuf.c
+        rtdbd/src/cluster/rtdbd_epoch.c)
     target_include_directories(rtdbd-device-agent PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/rtdbd/include
@@ -229,6 +233,24 @@ if(INDURTDB_BUILD_AGENT AND INDURTDB_ENABLE_VSOA AND INDURTDB_IS_TOP_LEVEL)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "SylixOS")
         target_link_options(rtdbd-device-agent PRIVATE "LINKER:--disable-new-dtags")
         set_target_properties(rtdbd-device-agent PROPERTIES
+            BUILD_RPATH "${VSOA_SDK_ROOT}/${VSOA_LIB_SUBDIR}")
+    endif()
+endif()
+
+# --- PC 侧多 PLC 状态探针（VSOA 客户端，连接 rtdbd-device-agent）---
+if(INDURTDB_ENABLE_VSOA AND INDURTDB_IS_TOP_LEVEL)
+    add_executable(rtdb_fleet_probe tools/rtdb-monitor/fleet_probe.c)
+    target_include_directories(rtdb_fleet_probe PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/rtdbd/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/rtdbd/src
+        ${VSOA_SDK_ROOT}/include ${VSOA_SDK_ROOT}/include/libvsoa)
+    target_link_directories(rtdb_fleet_probe PRIVATE ${VSOA_SDK_ROOT}/${VSOA_LIB_SUBDIR})
+    target_link_libraries(rtdb_fleet_probe PRIVATE
+        "-l:libvsoa-client.so" "-l:libvsoa-parser.so" "-l:libvsoa-json.so")
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "SylixOS")
+        target_link_options(rtdb_fleet_probe PRIVATE "LINKER:--disable-new-dtags")
+        set_target_properties(rtdb_fleet_probe PROPERTIES
             BUILD_RPATH "${VSOA_SDK_ROOT}/${VSOA_LIB_SUBDIR}")
     endif()
 endif()

@@ -111,7 +111,8 @@ run_stage self_test bash -c "python3 scripts/test_checkers.py \
   && python3 scripts/check_stack_frames.py --self-test \
   && python3 scripts/aggregate_p10p11.py --self-test \
   && python3 scripts/aggregate_p11.py --self-test \
-  && python3 scripts/aggregate_p3p6p9.py --self-test" || exit 1
+  && python3 scripts/aggregate_p3p6p9.py --self-test \
+  && python3 tools/rtdb-monitor/tests/test_fleet_view.py" || exit 1
 
 # 0.7 架构分层方向（机制 C）
 run_stage arch_layers python3 scripts/check_arch_layers.py || exit 1

@@ -53,6 +53,8 @@ export const api = {
   getLogs: (maxN = 0) => rest(`/api/logs?max_n=${maxN}`),
   // v3.12 M3.2 ⑥：集群成员运行时表
   getPeers: () => rest('/api/peers'),
+  // 多 PLC 集中状态：经设备代理轮询各节点只读 stats
+  getFleet: () => rest('/api/fleet'),
   // v3.6 命令终端
   runCmd: (cmd) => rest('/api/cmd', { method: 'POST', body: JSON.stringify({ cmd }) })
 }

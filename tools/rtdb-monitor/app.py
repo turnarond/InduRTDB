@@ -26,6 +26,7 @@ import asyncio
 import datetime
 import json
 import os
+import subprocess
 import threading
 
 from fastapi import FastAPI, Query, Header, WebSocket, WebSocketDisconnect
@@ -253,6 +254,59 @@ def _vsoa_channel_info() -> dict:
         "vsoa_port": port,
         "source": "RTDBD_VSOA_PORT_FILE" if path else "unset",
     }
+
+
+@app.get("/api/fleet")
+def api_fleet(token: str | None = Query(default=None),
+              authorization: str | None = Header(default=None)):
+    """多 PLC 集中状态：通过 rtdb_fleet_probe 轮询各设备代理的只读 stats。
+
+    节点配置来自 RTDB_FLEET_CONFIG（默认 tools/rtdb-monitor/fleet.json），
+    代理口令只从 RTDB_MONITOR_AGENT_PASSWD 读取，不落盘、不进配置。
+    """
+    if not _authed(token, authorization):
+        return _deny()
+    cfg_path = os.environ.get("RTDB_FLEET_CONFIG", os.path.join(HERE, "fleet.json"))
+    probe = os.environ.get("RTDB_FLEET_PROBE",
+                           os.path.abspath(os.path.join(HERE, "..", "..", "build-monitor/rtdb_fleet_probe")))
+    if not os.path.isfile(cfg_path):
+        return _err({"error": f"fleet config missing: {cfg_path}"}, 400)
+    if not os.path.isfile(probe):
+        return _err({"error": f"fleet probe missing: {probe}"}, 400)
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            nodes = json.load(f)
+        if not isinstance(nodes, list):
+            raise ValueError("fleet config must be a JSON array")
+    except (OSError, ValueError) as e:  # noqa: BLE001
+        return _err({"error": str(e)}, 400)
+
+    env = os.environ.copy()
+    passwd = os.environ.get("RTDB_MONITOR_AGENT_PASSWD", "")
+    env["RTDB_MONITOR_AGENT_PASSWD"] = passwd
+    results = []
+    for node in nodes:
+        host = str(node.get("host", ""))
+        port = int(node.get("port", 18997))
+        item = {"id": node.get("id", host), "host": host, "port": port,
+                "online": False, "stats": None, "error": None}
+        if not host:
+            item["error"] = "empty host"
+            results.append(item)
+            continue
+        try:
+            proc = subprocess.run([probe, host, str(port)], capture_output=True,
+                                  text=True, timeout=5, env=env, check=False)
+            data = json.loads(proc.stdout.strip() or "{}")
+            item["online"] = bool(data.get("ok"))
+            item["stats"] = data if item["online"] else None
+            if not item["online"]:
+                item["error"] = data.get("error") or proc.stderr.strip() or "probe failed"
+        except (OSError, subprocess.SubprocessError, ValueError) as e:  # noqa: BLE001
+            item["error"] = str(e)
+        results.append(item)
+    return {"nodes": results, "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "source": cfg_path}
 
 
 @app.get("/api/peers")

@@ -97,9 +97,34 @@ python3 tests/test_partitions.py
 
 # 集群成员视图端到端：/api/peers + 终端命令 + 前端源码契约
 python3 tests/test_peers_view.py
+
+# 多 PLC 总览源码契约（无需 rtdbd）
+python3 tests/test_fleet_view.py
 ```
+
+## 多 PLC 集中监控
+
+每台 PLC 上运行 `rtdbd-device-agent`，对外绑管理网卡 IP；PC 侧监控台经 VSOA
+轮询各代理的只读 `/stats/*`，不直接访问 PLC 的 UDS。
+
+```bash
+# 构建设备代理与 PC 探针
+cmake -S . -B build-monitor -DINDURTDB_ENABLE_VSOA=ON -DINDURTDB_BUILD_AGENT=ON \
+  -DVSOA_SDK_ROOT=<vsoa-sdk> -DVSOA_LIB_SUBDIR=lib/linux/x86_64
+cmake --build build-monitor --target rtdbd-device-agent rtdb_fleet_probe
+
+# PC 侧配置（示例复制后按现场修改）
+cp fleet.example.json fleet.json
+export RTDB_FLEET_CONFIG=$PWD/fleet.json
+export RTDB_FLEET_PROBE=<repo>/build-monitor/rtdb_fleet_probe
+export RTDB_MONITOR_AGENT_PASSWD=<设备代理连接口令>
+uvicorn app:app --host 127.0.0.1 --port 8080
+```
+
+浏览器菜单「PLC 总览」显示各节点在线状态、epoch、peer 连接、pull 次数、
+帧/点数、墙钟、RBE/defer 计数。该视图只读，不新增写端点。
 
 ## 限制（v1）
 
 - 字符串点位写值受 8B `value_bits` 负载限制，未支持（读值仍可用 `value_str`）。
-- 无历史趋势（RTDB 无持久化）、无多实例聚合、无用户体系。
+- 无历史趋势（RTDB 无持久化）、无用户体系；多 PLC 状态为 3s 轮询，不是流式推送。
