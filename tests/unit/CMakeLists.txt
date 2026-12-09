@@ -28,6 +28,19 @@ if(TARGET test_c_policy)
         ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
 
+# v3.12.1 issue #30 缺陷3：connector 断连判定纯逻辑（OFF 构建下无 SDK 依赖，可直接链接）。
+if(TARGET test_c_connector_reconnect)
+    target_sources(test_c_connector_reconnect PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/vsoa/vsoa_connector.c)
+    target_include_directories(test_c_connector_reconnect PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src
+        ${PROJECT_SOURCE_DIR}/rtdbd/include)
+    # ON 构建下也只测 OFF 可见的纯逻辑：强制撤销该宏，避免把 libvsoa 链接依赖带进单测。
+    target_compile_options(test_c_connector_reconnect PRIVATE -UINDURTDB_ENABLE_VSOA)
+    target_compile_definitions(test_c_connector_reconnect PRIVATE
+        RTDBD_CONNECTOR_SRC="${PROJECT_SOURCE_DIR}/rtdbd/src/vsoa/vsoa_connector.c")
+endif()
+
 # 版本一致性：期望值由 CMake project(VERSION) 注入，测试端不得硬编码，
 # 否则每次发布都会漂移（v3.3.0 发布时实测踩到）。
 if(TARGET test_c_version)

@@ -46,6 +46,14 @@ typedef struct rtdbd_peer_digest {
     bool     valid;
 } rtdbd_peer_digest_t;
 
+/* v3.12.1 issue #30 缺陷3：断连判定与清理纯逻辑（无 SDK 依赖，OFF 构建可直测）。
+ * libvsoa 1.9.1 在 input_fds 检测断连时先置 connected=false 再返回 false；
+ * 只有两个信号同时为假才判为断连，避免瞬时读错误引发重建抖动。 */
+bool rtdbd_connector_disconnect_should_rebuild(bool input_ok, bool sdk_connected);
+void rtdbd_connector_disconnect_reset(uint8_t *hello_ok,
+                                      rtdbd_peer_digest_t *peer_state,
+                                      uint64_t *last_sync_hello_ns);
+
 /** 入站 apply 单页判据：header 长度、total_pages ≤ 8、page_index < total_pages、
  *  n_points ≤ 63；不满足返回 false。 */
 bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len);

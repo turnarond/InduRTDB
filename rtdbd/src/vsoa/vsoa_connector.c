@@ -76,11 +76,29 @@ bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len)
     return true;
 }
 
+/* v3.12.1 issue #30 缺陷3：断连判定与清理纯逻辑（无 SDK 依赖，OFF 构建可直测）。
+ * libvsoa 1.9.1 在 input_fds 检测断连时先置 connected=false 再返回 false；
+ * 只有两个信号同时为假才判为断连，避免瞬时读错误引发重建抖动。 */
+bool rtdbd_connector_disconnect_should_rebuild(bool input_ok, bool sdk_connected)
+{
+    return !input_ok && !sdk_connected;
+}
+
+void rtdbd_connector_disconnect_reset(uint8_t *hello_ok,
+                                      rtdbd_peer_digest_t *peer_state,
+                                      uint64_t *last_sync_hello_ns)
+{
+    if (!hello_ok || !peer_state || !last_sync_hello_ns) return;
+    *hello_ok = 0u;
+    memset(peer_state, 0, sizeof(*peer_state));
+    *last_sync_hello_ns = 0u;
+}
+
 #ifdef INDURTDB_ENABLE_VSOA
 
 /* 产品侧 connector（仅 VSOA 构建）：每 peer 一个 client，同步 connect；
- * fd/input 由主循环统一 poll 驱动；重连不在此 TU 做（SDK 限制回调内不可重连，
- * 由主循环检测断连后调 rtdbd_connector_reconnect —— 本切片只暴露基础能力）。 */
+ * fd/input 由主循环统一 poll 驱动。断连检测在 input/refresh/retry 三个主循环入口完成，
+ * 重建由既有 2s retry_once 驱动（SDK 限制回调内不可 connect）。 */
 #define RTDBD_CONNECTOR_MAX_PEERS 8u
 #define RTDBD_CONNECTOR_DEF_PORT  18998u /* S2c：peer server 端口（admin loopback 18999 不接 sync_peer） */
 
@@ -353,12 +371,27 @@ uint32_t rtdbd_connector_connected_n(const rtdbd_connector_t *c)
     return n;
 }
 
+/* 断连清理：关闭旧句柄并置空，清掉 hello/digest 陈旧状态；
+ * 真正重建由 retry_once 在 2s 周期内完成（不在回调/本函数内 connect）。 */
+static void mark_disconnected(rtdbd_connector_t *c, uint32_t idx)
+{
+    if (!c || idx >= c->n || !c->clients[idx]) return;
+    vsoa_client_close(c->clients[idx]);
+    c->clients[idx] = NULL;
+    rtdbd_connector_disconnect_reset(&c->hello_ok[idx], &c->peer_state[idx],
+                                     &c->last_sync_hello_ns[idx]);
+    c->last_attempt_ns[idx] = connector_now_ns(); /* 重建退避，避免抖动风暴 */
+}
+
 void rtdbd_connector_refresh_once(rtdbd_connector_t *c, uint64_t interval_ns)
 {
     if (!c || interval_ns == 0u) return;
     const uint64_t now = connector_now_ns();
     for (uint32_t i = 0u; i < c->n; ++i) {
-        if (!c->clients[i] || !c->hello_ok[i]) continue;
+        if (!c->clients[i]) continue;
+        /* 静默断连兜底：input 未读到事件时也能通过 is_connect 发现。 */
+        if (!vsoa_client_is_connect(c->clients[i])) { mark_disconnected(c, i); continue; }
+        if (!c->hello_ok[i]) continue;
         if (!rtdbd_connector_retry_due(now, c->last_sync_hello_ns[i], interval_ns)) continue;
         c->last_sync_hello_ns[i] = now;
         if (!rtdbd_connector_send_sync_hello(c, i)) {
@@ -372,7 +405,11 @@ void rtdbd_connector_retry_once(rtdbd_connector_t *c, uint64_t interval_ns)
     if (!c || interval_ns == 0u) return;
     const uint64_t now = connector_now_ns();
     for (uint32_t i = 0u; i < c->n; ++i) {
-        if (c->clients[i]) continue;
+        if (c->clients[i]) {
+            /* 已连接指针但链路已断：本轮清理，下一轮 retry 重建。 */
+            if (!vsoa_client_is_connect(c->clients[i])) mark_disconnected(c, i);
+            continue;
+        }
         if (!rtdbd_connector_retry_due(now, c->last_attempt_ns[i], interval_ns)) continue;
         c->last_attempt_ns[i] = now;
         struct sockaddr_in addr;
@@ -413,7 +450,12 @@ void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds)
 {
     if (!c || !rfds) return;
     for (uint32_t i = 0u; i < c->n; ++i) {
-        if (c->clients[i]) (void)vsoa_client_input_fds(c->clients[i], rfds);
+        if (!c->clients[i]) continue;
+        bool input_ok = vsoa_client_input_fds(c->clients[i], rfds);
+        if (rtdbd_connector_disconnect_should_rebuild(
+                input_ok, vsoa_client_is_connect(c->clients[i]))) {
+            mark_disconnected(c, i);
+        }
     }
 }
 
