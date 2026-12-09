@@ -76,6 +76,10 @@
 
 > **2026-12-08 多 PLC 集中监控现场部署**：[`v3.12-多PLC集中监控实现报告`](./08-验证记录/v3.12-多PLC集中监控实现报告.md) + [`v3.12-多PLC现场部署报告`](./08-验证记录/v3.12-多PLC现场部署报告.md)。变更卡 [`v3.12-设备代理状态转发与集中监控`](./02-需求文档/changes/v3.12-设备代理状态转发与集中监控.md)。6 台 ARM32 PLC（192.168.20.123–128）部署「VSOA FULL rtdbd + rtdbd-device-agent」栈，PC 侧 `rtdb_fleet_probe` + FastAPI `/api/fleet` 实测 **5/6 常驻**（`.124` 为不同板型，起共享内存实例后约 1 分钟被板端回收，早于本次部署即已出现同现象，不计入）；代理 token 改文件注入（`--token-ro-file`/`--token-admin-file`），板端 `/proc/<pid>/cmdline` 实测 6/6 不含 token 值。新增部署工具 `scripts/deploy_monitor.py`（deploy/status/verify/stop，`--json` + `--self-test`）与 ON-only 黑盒测试 `tests/integration/test_hc_agent_cli.cpp`。**只读监控栈，未触写权威路径/UDS opcode/共享内存 ABI/角色表**。
 
+> **2026-12-08 远端点位只读视图与集群口径（v3.12.1）**：变更卡 [`v3.12.1-监控台远端点位与集群口径`](./02-需求文档/changes/v3.12.1-监控台远端点位与集群口径.md)（评审通过，[`独立复核`](./03-设计文档/reviews/v3.12.1-监控台远端点位与集群口径-独立复核.md)）；现场取证见部署报告 §9。`/api/points?node=<id|host>` 经设备代理取远端点位（只读），`/api/fleet/nodes` 提供节点目录，`/api/fleet` 新增 `cluster{members,point_total,point_total_capped}`；前端「帧/点」更名「快照帧/点」并新增「成员/点位数」。实测 5 台在线 PLC 各 3 个点位（值/质量与 `point/get` 一致，均未被写入）；集群成员实测 `members=0`（未下发 peers/connector，尚无真集群）。
+
+> **2026-12-08 三个开放 issue 分析与处置**：[`变更卡（快照未注册点 apply 门禁）`](./02-需求文档/changes/v3.12.1-快照未注册点位apply门禁.md)（[`独立复核`](./03-设计文档/reviews/v3.12.1-快照未注册点位apply门禁-独立复核.md)）修复 GitHub [#30](https://github.com/turnarond/InduRTDB/issues/30) 缺陷 2——范围内未注册点写快照成功并推进 epoch，点位后注册后永久失步；TDD 红绿实证、OFF 80/80 + ON 90/90、门禁 ALL GREEN。缺陷 1（`/sync/hello` 顺序）已由 `f1b3d66` 修复；缺陷 3（connector 断连）经 libvsoa 1.9.1 契约核查确认 SDK 不自动重连、属我方 connector 缺口，另立切片。GitHub [#19](https://github.com/turnarond/InduRTDB/issues/19) 已于 v3.4 T7 修复（`cb7a055`），本轮同步 5 处陈旧文档/注释；GitHub [#4](https://github.com/turnarond/InduRTDB/issues/4) 已由 v3.4 `find_by_name` 交付并关闭。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`

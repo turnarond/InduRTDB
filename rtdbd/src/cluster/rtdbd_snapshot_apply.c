@@ -55,6 +55,21 @@ bool rtdbd_snapshot_apply(indurtdb_t *h, const uint32_t *point_ids,
         return false; /* 已有 apply 在进行，拒绝并发应用 */
     }
 
+    /* issue #30 缺陷2：id 在 max_points 范围内但未注册时，槽位零填充（access=0），
+     * indurtdb_h_write_quality_ts 会成功 → epoch 被推进；业务随后注册同名点时
+     * h_point_register 清零值，current==winner 使 pull_decide 熄灭，永久失步。
+     * 判据与 h_point_register 的占用判据一致：name[0] != '\0'。
+     * 整组拒绝（不写任何点、不推进 epoch），保留下次拉取机会。 */
+    for (uint32_t i = 0u; i < count; ++i) {
+        indurtdb_point_t cur;
+        /* 越界 id 的 read 会失败：保留既有"逐点失败"语义，不在这里整组拒绝。 */
+        if (indurtdb_h_read_point(h, point_ids[i], &cur) == 0 &&
+            cur.name[0] == '\0') {
+            atomic_store_explicit(&g_applying, false, memory_order_release);
+            return false;
+        }
+    }
+
     for (uint32_t i = 0u; i < count; ++i) {
         const indurtdb_point_t *p = &points[i];
         int rc = indurtdb_h_write_quality_ts(h, point_ids[i], p->type,

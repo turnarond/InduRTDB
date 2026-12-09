@@ -135,6 +135,68 @@ TEST_F(SnapshotApplyTest, OutOfRangeIdFailsWithoutEpochAdvance)
     EXPECT_FALSE(rtdbd_snapshot_apply_is_applying());
 }
 
+// issue #30 缺陷 2 红测：id 在 max_points 范围内但尚未注册 → 整组拒绝、epoch 不推进。
+// 旧实现把未注册槽位（access=0）当成功写入并推进 epoch，点位后注册后 pull_decide 永久熄灭。
+TEST_F(SnapshotApplyTest, UnregisteredIdInRangeRejectsWholeGroup)
+{
+    uint32_t bad_ids[kN];
+    memcpy(bad_ids, ids, sizeof(ids));
+    bad_ids[3] = 40u; /* < max_points(64)，但 SetUp 未注册 */
+    uint32_t applied = 0, failed = 0;
+    EXPECT_FALSE(rtdbd_snapshot_apply(h, bad_ids, pts[1], kN, 5u, &applied, &failed));
+    EXPECT_EQ(applied, 0u);
+    EXPECT_EQ(failed, 0u); /* 与陈旧快照一致的整组拒绝语义 */
+    EXPECT_EQ(rtdbd_epoch_current(), 1u);
+    for (uint32_t i = 0; i < kN; ++i) {
+        indurtdb_point_t p{};
+        ASSERT_EQ(indurtdb_h_read_point(h, ids[i], &p), 0);
+        EXPECT_EQ(p.value.i, 100) << "已注册点不得被部分改写";
+    }
+}
+
+// 拒绝后点位注册完成 → 同一 epoch 可重新拉取并成功收敛（不会永久失步）。
+TEST_F(SnapshotApplyTest, RetryAfterRegistrationConverges)
+{
+    uint32_t retry_ids[kN];
+    memcpy(retry_ids, ids, sizeof(ids));
+    retry_ids[3] = 40u;
+    uint32_t applied = 0, failed = 0;
+    ASSERT_FALSE(rtdbd_snapshot_apply(h, retry_ids, pts[1], kN, 5u, &applied, &failed));
+    ASSERT_EQ(rtdbd_epoch_current(), 1u);
+
+    ASSERT_EQ(indurtdb_h_create_point(h, 40u, "late_registered", INDURTDB_TYPE_INT32,
+                                      INDURTDB_ACCESS_READ_WRITE), 0);
+    applied = failed = 0;
+    EXPECT_TRUE(rtdbd_snapshot_apply(h, retry_ids, pts[1], kN, 5u, &applied, &failed));
+    EXPECT_EQ(applied, kN);
+    EXPECT_EQ(failed, 0u);
+    EXPECT_EQ(rtdbd_epoch_current(), 5u);
+    indurtdb_point_t p{};
+    ASSERT_EQ(indurtdb_h_read_point(h, 40u, &p), 0);
+    EXPECT_EQ(p.value.i, 200);
+}
+
+// 防误判：0 号点位与非默认分区均为合法注册点，预检不得把它们当未注册。
+TEST_F(SnapshotApplyTest, ZeroIdAndNonDefaultPartitionAreNotRejected)
+{
+    ASSERT_EQ(indurtdb_h_create_point_in(h, 2u, 0u, "p0_part2",
+                                          INDURTDB_TYPE_INT32,
+                                          INDURTDB_ACCESS_READ_WRITE), 0);
+    uint32_t ids[1] = { 0u };
+    indurtdb_point_t one[1] = {};
+    one[0].type = INDURTDB_TYPE_INT32;
+    one[0].quality = INDURTDB_QUALITY_GOOD;
+    one[0].value.i = 4242;
+    uint32_t applied = 0, failed = 0;
+    EXPECT_TRUE(rtdbd_snapshot_apply(h, ids, one, 1u, 6u, &applied, &failed));
+    EXPECT_EQ(applied, 1u);
+    EXPECT_EQ(failed, 0u);
+    EXPECT_EQ(rtdbd_epoch_current(), 6u);
+    indurtdb_point_t got{};
+    ASSERT_EQ(indurtdb_h_read_point(h, 0u, &got), 0);
+    EXPECT_EQ(got.value.i, 4242);
+}
+
 // 陈旧快照：snapshot_epoch < current → 整组拒绝，0 写入、epoch 不变。
 TEST_F(SnapshotApplyTest, StaleSnapshotRejectedWholeGroup)
 {

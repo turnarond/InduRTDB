@@ -148,7 +148,7 @@ typedef void (*indurtdb_callback_t)(uint32_t id,
 | 1 | **单进程单例** | 同一进程内 `indurtdb_initialize()` 只能持有一个实例；切换实例必须先 `indurtdb_shutdown()`。不同 `instance_id` 的跨进程隔离正常。 |
 | 2 | **`peek()` 为单拷贝** | 数据经 Seqlock 拷贝到 `_Thread_local` 缓冲后返回其指针，**同线程下一次 `peek()` 即覆盖**；需长期持有请用 `indurtdb_read_point()` 拷贝到自管理缓冲。 |
 | 3 | **写冲突库内有限重试** | 多写者并发时 `write_*` 对 Seqlock 冲突自动重试（`IRT_SEQLOCK_MAX_RETRY=3` + `sched_yield`，与 CRUD 路径同一模式），实测 2 线程丢写率由 ~50% 降至 <2%。重试耗尽返回 `INDURTDB_ERR_BUSY(-5)`；只读点位返回 `INDURTDB_ERR_READ_ONLY(-6)`。调用方应**按截止时间**（非固定次数）重试，且只对 `BUSY` 重试。 |
-| 4 | **超时检测 best-effort** | `indurtdb_check_timeouts()` 扫描时若遇写冲突会跳过该点位, 单次调用不保证覆盖全部点位; 周期性调用即可收敛。**严苛边界**: 写入者以最大速率**自旋**(无间隙连续写)时, 全局单 seqlock 的可用窗口极短, 扫描可能整轮取不到写锁而返回 `0`; 真实采集周期(ms 级)下不会触发, 见 [issue #19](https://github.com/turnarond/InduRTDB/issues/19)。 |
+| 4 | **超时检测 best-effort** | `indurtdb_check_timeouts()` 扫描时若遇写冲突会跳过该点位, 单次调用不保证覆盖全部点位; 周期性调用即可收敛。**严格边界**: 极端连续写入下仍可能跳过部分点位, 但 v3.4 T7 已加入写锁有限重试（`IRT_SEQLOCK_MAX_RETRY=3` + `sched_yield`），并用 `indurtdb_get_scan_skipped()` 计数被跳过点数；原「整轮返回 0」问题已修复，[issue #19](https://github.com/turnarond/InduRTDB/issues/19) 已关闭。 |
 | 5 | **订阅为进程内回调** | 回调仅在**本进程**内注册的订阅者上触发，**不支持跨进程变更通知**（核心库 `indurtdb_subscribe` 仅进程内；跨进程经 v3.3 的 `rtdbd`/`irtcli` 订阅事件实现）。 |
 | 6 | **无鉴权/加密/持久化（库级）** | 核心库不提供网络服务、认证、加密与持久化；`access` 字段是静态只读标记，不是访问控制机制。这些能力由 node-server / 上层 Bridge 承担。v3.4 起 `rtdbd` 守护进程的**管控通道**（`SET_META` 元数据写）走本机 `SO_PEERCRED` 的 UID 级鉴权（deny by default），属**进程级**管控，非库级网络鉴权；跨主机 / 传输加密仍不在范围内。 |
 | 7 | **rtdbd 管控策略无热加载** | `rtdbd` 的 UID 写策略（`--config` / `-p` 指定的策略文件）**仅在进程启动时加载一次**；运行时修改策略文件不会即时生效，须**重启 rtdbd** 方能应用新规则。当前版本不提供策略热加载 / SIGHUP 重载。 |
@@ -696,7 +696,10 @@ int indurtdb_check_timeouts(uint64_t timeout_ns);
 
 **约束**: 该扫描为 **best-effort** —— 遍历过程中若某个点位正处在写冲突状态会跳过该点, 因此单次调用不保证覆盖全部点位; 建议周期性调用使其收敛。时钟获取失败时整体跳过, 不会把所有点误标为 TIMEOUT。
 
-**严苛边界(实测)**: 若写入者以最大速率**自旋**写入(无间隙连续 `write_*`), 全局单 seqlock 的"偶数窗口"极短, 扫描可能**整轮取不到写锁而返回 0**。真实采集周期(ms 级)下不会触发。该边界已立 [issue #19](https://github.com/turnarond/InduRTDB/issues/19) 供后续评估(扫描侧让步/退避、写锁有限重试等)。
+**冲突边界（v3.4 T7 已修复）**：早期实现中，写入者无间隙自旋时全局单 seqlock 的偶数窗口极短，
+扫描可能整轮取不到写锁而返回 0。现写锁获取带 3 次有限重试 + 退避 + `sched_yield()`，
+并有 `indurtdb_get_scan_skipped()` / `indurtdb_h_get_scan_skipped()` 统计被跳过点数。
+剩余边界仅为 best-effort 的逐点跳过，周期性调用即可收敛；[issue #19](https://github.com/turnarond/InduRTDB/issues/19) 已关闭。
 
 ### indurtdb_get_write_count
 
