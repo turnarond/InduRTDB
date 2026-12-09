@@ -100,6 +100,9 @@ python3 tests/test_peers_view.py
 
 # 多 PLC 总览源码契约（无需 rtdbd）
 python3 tests/test_fleet_view.py
+
+# 远端点位视图黑盒（假探针，无需 rtdbd / PLC）
+python3 tests/test_fleet_nodes.py
 ```
 
 ## 多 PLC 集中监控
@@ -122,7 +125,28 @@ uvicorn app:app --host 127.0.0.1 --port 8080
 ```
 
 浏览器菜单「PLC 总览」显示各节点在线状态、epoch、peer 连接、pull 次数、
-帧/点数、墙钟、RBE/defer 计数。该视图只读，不新增写端点。
+快照帧/点、墙钟、RBE/defer 计数，以及「成员」与「点位数」。
+
+> v3.12.1 口径更正：原「帧/点」实为 `snapshot.frames / snapshot.point_count`（快照传输计数器），
+> 未开 connector 时恒为 `0/0`，**不是配置点位数**。配置点位数改由 `cluster.point_total` 单独成列。
+
+### v3.12.1 远端点位只读视图
+
+点位页新增「数据源」下拉（`GET /api/fleet/nodes` 提供节点目录，只读 `fleet.json`、不探测）：
+
+| 端点 | 说明 |
+|---|---|
+| `GET /api/fleet/nodes` | 节点目录：`{"nodes":[{"id","host","port"}]}`，不发起 RPC |
+| `GET /api/points?node=<id\|host>` | 经设备代理 `point/list` + 逐点 `point/get` 取远端点位（只读） |
+| `GET /api/fleet` | `stats` 中新增 `cluster{members,point_total,point_total_capped}` |
+
+- 探针用法：`rtdb_fleet_probe <ip> <port> [stats|points]`，缺省 `stats`。
+- 远端点位为**拉取瞬间快照**，不订阅、不推送；写入/CRUD 在远端数据源下隐藏。
+- `GET /api/points?node=` 的过滤/分页语义与本机路径一致；未知节点 400，探针失败 502；
+  点表被探针截断时响应带 `capped:true`，前端总数显示 `N+`。
+- 已知限制：VSOA 侧未镜像 `batch_read`（opcode 19 无分支、回空体），故探针逐点 `point/get`；
+  大批量点位（>100）时首页拉取会变慢。
+- 测试：`python3 tests/test_fleet_nodes.py`（假探针黑盒，无需 rtdbd/PLC）。
 
 ### 设备侧部署（PLC）
 

@@ -60,8 +60,14 @@
       <el-table-column label="connector" width="120">
         <template #default="{ row }">{{ connector(row) }}</template>
       </el-table-column>
+      <el-table-column label="成员" width="90">
+        <template #default="{ row }">{{ members(row) }}</template>
+      </el-table-column>
+      <el-table-column label="点位数" width="100">
+        <template #default="{ row }">{{ pointTotal(row) }}</template>
+      </el-table-column>
       <el-table-column label="pull 次数" width="100" prop="pulls" />
-      <el-table-column label="帧/点" width="120">
+      <el-table-column label="快照帧/点" width="120">
         <template #default="{ row }">{{ frames(row) }}</template>
       </el-table-column>
       <el-table-column label="墙钟(ms)" width="110">
@@ -114,6 +120,17 @@ function connector(row) {
 function frames(row) {
   const s = row.stats?.snapshot
   return s ? `${s.frames}/${s.point_count}` : '—'
+}
+// v3.12.1：集群成员数与**配置点位数**（与快照计数器分列，避免被读成 0 点位）。
+function members(row) {
+  const c = row.stats?.cluster
+  if (!c || c.members === null || c.members === undefined) return '—'
+  return String(c.members)
+}
+function pointTotal(row) {
+  const c = row.stats?.cluster
+  if (!c || c.point_total === null || c.point_total === undefined) return '—'
+  return c.point_total_capped ? `${c.point_total}+` : String(c.point_total)
 }
 function rbe(row) {
   const s = row.stats?.notify_gate

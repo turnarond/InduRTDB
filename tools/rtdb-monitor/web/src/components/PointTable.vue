@@ -21,9 +21,9 @@
         </el-select>
       </el-form-item>
       <el-form-item>
-        <span class="count">共 {{ total }} 个点位（当前页 {{ points.length }}）</span>
+        <span class="count">共 {{ total }}{{ capped ? '+' : '' }} 个点位（当前页 {{ points.length }}）</span>
       </el-form-item>
-      <el-form-item>
+      <el-form-item v-if="!readonly">
         <el-button type="primary" :icon="Plus" @click="$emit('create')">新建点位</el-button>
       </el-form-item>
     </el-form>
@@ -63,7 +63,7 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="150" fixed="right">
+      <el-table-column v-if="!readonly" label="操作" width="150" fixed="right">
         <template #default="{ row }">
           <el-button size="small" @click.stop="$emit('rename', row)">重命名</el-button>
           <el-button size="small" type="danger" @click.stop="$emit('delete', row)">删除</el-button>
@@ -98,7 +98,11 @@ const props = defineProps({
   page: { type: Number, default: 1 },
   pageSize: { type: Number, default: 50 },
   pageSizes: { type: Array, default: () => [10, 20, 32, 50, 100] },
-  typeOptions: { type: Array, default: () => [] }
+  typeOptions: { type: Array, default: () => [] },
+  // v3.12.1：远端节点为只读视图，隐藏新建/重命名/删除。
+  readonly: { type: Boolean, default: false },
+  // 远端探针点表被截断时，总数显示为 N+。
+  capped: { type: Boolean, default: false }
 })
 const emit = defineEmits([
   'row-click', 'create', 'rename', 'delete',

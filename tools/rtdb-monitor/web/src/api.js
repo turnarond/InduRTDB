@@ -15,7 +15,8 @@ async function rest(path, opts = {}) {
 
 export const api = {
   // v3.10：服务端分页。返回 {points,total,offset,limit}；无分页参数时兼容旧数组。
-  fetchPoints: async ({ partition, offset, limit, q, type, access } = {}) => {
+  // v3.12.1：node 指定远端 PLC（经设备代理只读拉取），缺省为本机 rtdbd。
+  fetchPoints: async ({ partition, offset, limit, q, type, access, node } = {}) => {
     const qs = new URLSearchParams()
     const put = (k, v) => {
       if (v !== undefined && v !== null && v !== '') qs.set(k, String(v))
@@ -26,6 +27,7 @@ export const api = {
     put('q', q)
     put('type', type)
     put('access', access)
+    put('node', node)
     const data = await rest(`/api/points${qs.toString() ? `?${qs}` : ''}`)
     if (Array.isArray(data)) {
       // 旧后端忽略分页参数并返回全量数组：在前端切片并标记 legacy，触发 32 点/页降级。
@@ -55,6 +57,8 @@ export const api = {
   getPeers: () => rest('/api/peers'),
   // 多 PLC 集中状态：经设备代理轮询各节点只读 stats
   getFleet: () => rest('/api/fleet'),
+  // v3.12.1：节点目录（只读 fleet.json，不探测），供点位页数据源下拉
+  getFleetNodes: () => rest('/api/fleet/nodes'),
   // v3.6 命令终端
   runCmd: (cmd) => rest('/api/cmd', { method: 'POST', body: JSON.stringify({ cmd }) })
 }

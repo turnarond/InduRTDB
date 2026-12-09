@@ -51,6 +51,22 @@
           show-icon
           :title="`旧版 rtdbd 不支持批量订阅，已降级为每页 ${legacyPageSize} 点`"
         />
+        <div v-if="view === 'points'" class="source-bar">
+          <span class="source-label">数据源</span>
+          <el-select v-model="node" style="width: 240px" @change="onNodeChange">
+            <el-option label="本机 rtdbd" value="" />
+            <el-option
+              v-for="n in nodes"
+              :key="n.id"
+              :label="`${n.id}（${n.host}）`"
+              :value="n.id"
+            />
+          </el-select>
+          <el-tag v-if="isRemote" size="small" type="info">远端只读</el-tag>
+          <span v-if="isRemote" class="source-hint">
+            经设备代理拉取，值为拉取瞬间快照，不走订阅推送
+          </span>
+        </div>
         <PointTable
           v-if="view === 'points'"
           :points="points"
@@ -60,6 +76,8 @@
           :page-size="pageSize"
           :page-sizes="pageSizes"
           :type-options="typeNames"
+          :readonly="isRemote"
+          :capped="totalCapped"
           @row-click="openPoint"
           @create="onCreate"
           @rename="onRename"
@@ -93,6 +111,7 @@
             :page-size="pageSize"
             :page-sizes="pageSizes"
             :type-options="typeNames"
+            :capped="totalCapped"
             @row-click="openPoint"
             @create="onCreate"
             @rename="onRename"
@@ -125,6 +144,7 @@
       :live="selected ? values[selected.id] : null"
       :history="history"
       :meta="meta"
+      :readonly="isRemote"
       @set="onSet"
     />
 
@@ -174,6 +194,7 @@ const status = ref('down')
 const points = ref([]) // 当前页
 const allPoints = ref([]) // WS list 全量，仅用于分配新建 ID
 const total = ref(0)
+const totalCapped = ref(false) // 远端探针点表被截断：total 记为 N+
 const page = ref(1)
 const pageSize = ref(50)
 const legacyMode = ref(false)
@@ -197,6 +218,28 @@ const placeholderHint = computed(() => (placeholderMap[view.value] ? placeholder
 // ---- v3.9 T7 分区视图 ----
 const partitions = ref([])
 const selectedPartition = ref(null)
+
+// ---- v3.12.1 数据源（本机 rtdbd / 远端 PLC 只读）----
+const nodes = ref([]) // [{id, host, port}]
+const node = ref('') // '' = 本机
+const isRemote = computed(() => !!node.value)
+
+async function loadFleetNodes() {
+  try {
+    const d = await api.getFleetNodes()
+    nodes.value = d.nodes || []
+  } catch (e) {
+    nodes.value = []
+  }
+}
+
+function onNodeChange() {
+  page.value = 1
+  // 切数据源时清掉上一条源的实时值并退订，避免 id 相同串值/串推送。
+  Object.keys(values).forEach((k) => delete values[k])
+  if (socket) socket.setSubs([])
+  loadPage()
+}
 
 function onMenu(index) {
   view.value = index
@@ -250,7 +293,8 @@ async function loadPage() {
       partition: part,
       offset: (page.value - 1) * pageSize.value,
       limit: pageSize.value,
-      ...filters
+      ...filters,
+      node: node.value || undefined
     })
     if (seq !== loadSeq) return
     if (data.legacy) {
@@ -264,16 +308,38 @@ async function loadPage() {
     }
     points.value = data.points || []
     total.value = data.total ?? points.value.length
+    totalCapped.value = !!data.capped
     const maxPage = Math.max(1, Math.ceil(total.value / pageSize.value))
     if (page.value > maxPage) {
       page.value = maxPage
       return loadPage()
     }
-    await loadValues(points.value)
-    syncSubs()
+    if (isRemote.value) {
+      seedRemoteValues(points.value)
+    } else {
+      await loadValues(points.value)
+      syncSubs()
+    }
   } catch (e) {
-    /* ignore */
+    if (seq !== loadSeq) return
+    // 失败必须清空旧数据：否则会把上一个数据源的行挂在当前节点名下（同一类误判复发）。
+    points.value = []
+    total.value = 0
+    totalCapped.value = false
+    if (isRemote.value) ElMessage.error(`远端点位拉取失败：${e?.message || e}`)
   }
+}
+
+// 远端点位值来自列表接口的拉取瞬间快照（无订阅推送）。
+function seedRemoteValues(list) {
+  ;(list || []).forEach((p) => {
+    if (p.value === undefined) return
+    values[p.id] = {
+      value: p.value,
+      quality: p.quality === null || p.quality === undefined ? null : Number(p.quality),
+      ts: p.ts
+    }
+  })
 }
 
 function syncSubs() {
@@ -384,6 +450,8 @@ async function loadValues(list) {
 }
 
 function onMessage(msg) {
+  // 远端数据源只吃 REST 快照：本地 WS 的 list/update 不得写进远端行（id 可能同名）。
+  if (isRemote.value) return
   if (msg.op === 'list') {
     allPoints.value = msg.points || []
     // 服务端已连接/重连；只刷新当前页并重发当前页订阅，避免 2 万点全量推送。
@@ -422,10 +490,15 @@ function openPoint(p) {
   meta.value = null
   const cur = values[p.id]
   history.value = cur && p.type !== 3 ? [{ ts: Date.now(), value: Number(cur.value) }] : []
+  if (isRemote.value) return // 远端无本地点位元数据通道
   api.getMeta(p.id).then((m) => (meta.value = m)).catch(() => (meta.value = null))
 }
 
 async function onSet({ id, value }) {
+  if (isRemote.value) {
+    ElMessage.warning('远端节点为只读视图，不能写入')
+    return
+  }
   try {
     await api.setPoint(id, value)
   } catch (e) {
@@ -440,6 +513,7 @@ function toggleDark(v) {
 
 onMounted(() => {
   socket = new RtdbSocket({ onMessage, onStatus: (s) => (status.value = s) })
+  loadFleetNodes()
   loadPage()
 })
 onBeforeUnmount(() => {
@@ -503,6 +577,20 @@ onBeforeUnmount(() => {
 .count {
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+.source-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.source-label {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.source-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 .legacy-alert {
   margin-bottom: 12px;

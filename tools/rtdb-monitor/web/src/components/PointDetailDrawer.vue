@@ -31,23 +31,33 @@
       <el-divider>实时曲线</el-divider>
       <RealtimeChart :history="history" :numeric="numeric" />
 
-      <el-divider>设置点位值</el-divider>
-      <div style="display: flex; gap: 8px">
-        <el-input
-          v-if="numeric"
-          v-model="setVal"
-          type="number"
-          placeholder="输入数值"
-          style="flex: 1"
-        />
-        <el-input
-          v-else
-          v-model="setVal"
-          placeholder="输入字符串"
-          style="flex: 1"
-        />
-        <el-button type="primary" :icon="Upload" @click="onSet">写入</el-button>
-      </div>
+      <template v-if="!readonly">
+        <el-divider>设置点位值</el-divider>
+        <div style="display: flex; gap: 8px">
+          <el-input
+            v-if="numeric"
+            v-model="setVal"
+            type="number"
+            placeholder="输入数值"
+            style="flex: 1"
+          />
+          <el-input
+            v-else
+            v-model="setVal"
+            placeholder="输入字符串"
+            style="flex: 1"
+          />
+          <el-button type="primary" :icon="Upload" @click="onSet">写入</el-button>
+        </div>
+      </template>
+      <el-alert
+        v-else
+        class="readonly-hint"
+        type="info"
+        :closable="false"
+        show-icon
+        title="远端节点为只读视图，不提供写入与元数据"
+      />
 
       <el-divider>元数据</el-divider>
       <el-descriptions v-if="meta" :column="1" border size="small">
@@ -73,7 +83,9 @@ const props = defineProps({
   point: Object,
   live: Object,
   history: { type: Array, default: () => [] },
-  meta: Object
+  meta: Object,
+  // v3.12.1：远端节点只读，隐藏写入区。
+  readonly: { type: Boolean, default: false }
 })
 const emit = defineEmits(['update:modelValue', 'set'])
 
@@ -106,3 +118,9 @@ function formatTs(ts) {
   return new Date(ns / 1e6).toLocaleString()
 }
 </script>
+
+<style scoped>
+.readonly-hint {
+  margin-top: 12px;
+}
+</style>
