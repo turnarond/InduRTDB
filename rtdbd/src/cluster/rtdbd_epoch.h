@@ -39,6 +39,39 @@ typedef struct {
     uint64_t boot_id;
 } rtdbd_epoch_key_t;
 
+/* ── 复合 epoch（issue #32 修复）────────────────────────────────────────────
+ * epoch = seq(高 48 位) << 16 | node_index(低 16 位)。
+ * 原实现各节点独立 +1：并发写时双方 epoch 同时到达同一值，pull_decide 的
+ * winner_epoch > current 不成立 ⇒ 两侧都不拉取，产生"同 epoch 数据分裂"。
+ * 复合编码使不同节点的写 epoch 数值唯一（同 seq、不同节点索引），选源
+ * （epoch→node_id 有序）与拉取判据天然收敛，无需摘要比较。
+ * node_index 取 --sync-node-id 的 FNV-1a 低 16 位（集群内稳定；未配置为 0，
+ * 单节点/无同步部署无影响；多节点部署必须配置唯一 node_id）。 */
+#define RTDBD_EPOCH_SEQ_SHIFT 16u
+#define RTDBD_EPOCH_NODE_MASK 0xFFFFu
+
+/* sidecar 格式版本（显式区分，禁止位型猜测）：
+ *   1 = 旧版纯序号；2 = 复合 epoch（seq << 16 | node_index，可能来自 apply
+ *   对端快照，低 16 位是对端索引而非本机索引）。恢复时按版本决策：
+ *   fmt=2 原样使用；fmt=1 才 rebase 到本机节点索引。 */
+#define RTDBD_EPOCH_FILE_FMT_LEGACY    1u
+#define RTDBD_EPOCH_FILE_FMT_COMPOSITE 2u
+
+/* 绑定本机节点索引（启动时一次，须在 sidecar 恢复之前；NULL/空 → 0）。 */
+void rtdbd_epoch_bind_node(const char *node_id);
+uint16_t rtdbd_epoch_node_index(void);
+
+/* 纯 rebase：纯序号 → ((persisted << 16) | node_index)。
+ * persisted == 0 → 0；seq 溢出时饱和到最大序号（仅供 legacy 恢复路径）。 */
+uint64_t rtdbd_epoch_rebase_persisted(uint64_t persisted, uint16_t node_index);
+
+/* sidecar 恢复值（按显式格式版本决策，不做位型猜测）：
+ *   fmt >= RTDBD_EPOCH_FILE_FMT_COMPOSITE → 原样返回（含对端索引的复合值）；
+ *   fmt == LEGACY → rebase_persisted；
+ *   persisted == 0 → 0。 */
+uint64_t rtdbd_epoch_restore_value(uint32_t fmt, uint64_t persisted,
+                                   uint16_t node_index);
+
 /* 进程级全局 epoch 单例操作（单调递增、非零；线程内单线程调用）。 */
 uint64_t rtdbd_epoch_next(void);           /* 分配下一个 epoch（> current） */
 uint64_t rtdbd_epoch_current(void);        /* 当前 epoch（初始 0） */
@@ -59,7 +92,8 @@ void rtdbd_epoch_reset_for_test(void);
 uint32_t rtdbd_epoch_file_format(char *buf, size_t cap, const char *instance,
                                  uint64_t epoch, const char *node_id, uint64_t created_ns);
 bool rtdbd_epoch_file_parse(const char *text, char *instance, size_t inst_cap,
-                            uint64_t *epoch, char *node_id, size_t node_cap,
+                            uint64_t *epoch, uint32_t *fmt,
+                            char *node_id, size_t node_cap,
                             uint64_t *created_ns);
 bool rtdbd_epoch_restore_allowed(bool segment_existed, uint64_t persisted_epoch,
                                  uint64_t current_epoch);

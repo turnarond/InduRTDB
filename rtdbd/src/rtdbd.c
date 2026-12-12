@@ -2571,6 +2571,21 @@ int main(int argc, char** argv)
     signal(SIGTERM, on_signal);
     signal(SIGUSR1, on_signal);   /* v3.7 B1：请求 dump 运行统计 */
 
+    /* issue #32：复合 epoch 的节点索引绑定（--sync-node-id 的 FNV-1a 低 16 位）。
+     * 并发双向写不再产生相同的 epoch，消除"同 epoch 数据分裂"。
+     * 未配置 node_id ⇒ 索引 0（单节点/无同步部署）；多节点部署必须配置唯一
+     * node_id。须在 sidecar 恢复上一次 epoch 之前完成绑定。 */
+    rtdbd_epoch_bind_node(sync_node_id);
+    fprintf(stderr, "rtdbd: epoch node index=%u (node_id=%s)\n",
+            (unsigned)rtdbd_epoch_node_index(),
+            (sync_node_id && sync_node_id[0]) ? sync_node_id : "(unset)");
+    if (peers_file_path && (!sync_node_id || sync_node_id[0] == '\0')) {
+        fprintf(stderr,
+                "rtdbd: ERROR: --peers-file set but --sync-node-id missing; "
+                "epoch node index defaults to 0 and concurrent writes may collide "
+                "(issue #32)\n");
+    }
+
     static irt_policy_t policy;
     irt_policy_init(&policy);
     if (policy_path) {
@@ -2697,14 +2712,20 @@ int main(int argc, char** argv)
             fclose(ef);
             char einst[64] = {0}, enode[64] = {0};
             uint64_t eepoch = 0u, ecreated = 0u;
-            if (rtdbd_epoch_file_parse(text, einst, sizeof(einst), &eepoch,
+            uint32_t efmt = RTDBD_EPOCH_FILE_FMT_LEGACY;
+            if (rtdbd_epoch_file_parse(text, einst, sizeof(einst), &eepoch, &efmt,
                                        enode, sizeof(enode), &ecreated) &&
                 strcmp(einst, instance) == 0 &&
                 rtdbd_epoch_restore_allowed(true, eepoch, rtdbd_epoch_current())) {
-                rtdbd_epoch_advance_to(eepoch);
+                /* issue #32：按 sidecar 显式格式版本恢复（fmt=2 原样；旧纯序号
+                 * 才 rebase），不做位型猜测（对端复合值的低位是对端索引）。 */
+                const uint64_t restored =
+                    rtdbd_epoch_restore_value(efmt, eepoch, rtdbd_epoch_node_index());
+                rtdbd_epoch_advance_to(restored);
                 rtdbd_sync_stats_set_epoch_restored(true);
                 irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                                "P11 epoch restored=%llu from %s",
+                                "P11 epoch restored=%llu (fmt=%u persisted=%llu) from %s",
+                                (unsigned long long)restored, (unsigned)efmt,
                                 (unsigned long long)eepoch, g_epoch_file);
             }
         }

@@ -378,12 +378,18 @@ TEST(Dispatch, SuccessfulWriteAdvancesEpochFailedDoesNot)
     irt_policy_t deny; irt_policy_init(&deny);
     EXPECT_EQ(rtdbd_dispatch_write(h, &deny, &conf, &w, 1000u, 0u, &meta), RTDBD_ST_DENIED);
     EXPECT_EQ(rtdbd_epoch_current(), e0);
-    /* 成功写 → +1 */
+    /* 成功写 → seq +1（复合 epoch：epoch = seq << 16 | node_index，issue #32） */
     EXPECT_EQ(rtdbd_dispatch_write(h, &allow, &conf, &w, 1000u, 0u, &meta), RTDBD_ST_OK);
-    EXPECT_EQ(rtdbd_epoch_current(), e0 + 1u);
+    const uint64_t after1 = rtdbd_epoch_current();
+    EXPECT_GT(after1, e0);
+    EXPECT_EQ(after1 >> RTDBD_EPOCH_SEQ_SHIFT,
+              (e0 >> RTDBD_EPOCH_SEQ_SHIFT) + 1u);
     /* 再次成功写 → 再 +1 */
     EXPECT_EQ(rtdbd_dispatch_write(h, &allow, &conf, &w, 1000u, 0u, &meta), RTDBD_ST_OK);
-    EXPECT_EQ(rtdbd_epoch_current(), e0 + 2u);
+    const uint64_t after2 = rtdbd_epoch_current();
+    EXPECT_GT(after2, after1);
+    EXPECT_EQ(after2 >> RTDBD_EPOCH_SEQ_SHIFT,
+              (after1 >> RTDBD_EPOCH_SEQ_SHIFT) + 1u);
     rtdbd_epoch_reset_for_test();
     indurtdb_h_close(h);
 }
