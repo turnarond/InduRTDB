@@ -4,6 +4,16 @@ All notable changes to InduRTDB.
 
 ---
 
+## [Unreleased] — 全量快照 >10 万点
+
+### Fixed
+- **rtdbd 全量快照 >10 万点（m580cn/1.9.9 前置）**：`/sync/snapshot/full` 源端改为 page 0 建命名点 id 缓存、按页只读（去 100k 静态点阵）；入站 apply 页数/总点数上限 200 页/102,400 → **512 页/262,144**，`g_pull_*` 按总点数（34.6MB）重组；页契约不变。
+
+### Tests
+- 大表覆盖：219,980 点源端分页（page 0/195/429/越界）与 430 页 apply 乱序重组；126/128 ARMv7 真机 219,980 点全量拉取/应用、高站号（id=200000）写触发（约 6s）、双机 RSS 约 80MB、点数一致。
+
+---
+
 ## [3.12.1] — 2026-12-04「正式版（发布门归零）」
 
 > **正式版**：B 段 P3/P6/P7/P8/P9/P10/P11 七项均按现场机器证据置 `measured` 并经独立签；`release_gate.py --conditions` FAIL=0、`check_all.sh` ALL GREEN、OFF ctest 80/80、API 117。正式 tag `v3.12.1`，已合入 `main`/`release/v3.12`。历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。生产支持口径仍按长稳验收另行确定，本版不宣称生产支持。
