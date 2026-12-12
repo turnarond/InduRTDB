@@ -11,6 +11,48 @@ static uint64_t g_current_epoch = 0u;
 /* S2c epoch 分离：known_max = hello 观察到的对端最大 epoch（单调不回退）；
  * current = 本机已应用数据 epoch（仅 next()/advance_to() 推进）。二者解耦。 */
 static uint64_t g_known_max_epoch = 0u;
+/* issue #32：复合 epoch 的节点索引（--sync-node-id 的 FNV-1a 低 16 位）。 */
+static uint16_t g_node_index = 0u;
+
+static uint64_t fnv1a64(const char *s)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (const unsigned char *p = (const unsigned char *)s; p && *p; ++p) {
+        h ^= (uint64_t)(*p);
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
+
+void rtdbd_epoch_bind_node(const char *node_id)
+{
+    g_node_index = (node_id && node_id[0] != '\0')
+                       ? (uint16_t)(fnv1a64(node_id) & RTDBD_EPOCH_NODE_MASK)
+                       : 0u;
+}
+
+uint16_t rtdbd_epoch_node_index(void)
+{
+    return g_node_index;
+}
+
+uint64_t rtdbd_epoch_rebase_persisted(uint64_t persisted, uint16_t node_index)
+{
+    if (persisted == 0u) return 0u;
+    const uint64_t max_seq = UINT64_MAX >> RTDBD_EPOCH_SEQ_SHIFT;
+    const uint64_t seq = (persisted > max_seq) ? max_seq : persisted;
+    return (seq << RTDBD_EPOCH_SEQ_SHIFT) | (uint64_t)node_index;
+}
+
+uint64_t rtdbd_epoch_restore_value(uint32_t fmt, uint64_t persisted,
+                                   uint16_t node_index)
+{
+    if (persisted == 0u) return 0u;
+    /* fmt=2 原样：复合值可能来自 apply 对端快照（低 16 位是对端索引），
+     * 位型猜测会把对端索引误当旧纯序号并二次编码（评审 P1）。 */
+    if (fmt >= RTDBD_EPOCH_FILE_FMT_COMPOSITE) return persisted;
+    return rtdbd_epoch_rebase_persisted(persisted, node_index);
+}
 
 uint64_t rtdbd_epoch_known_max(void)
 {
@@ -24,8 +66,24 @@ void rtdbd_epoch_observe_known_max(uint64_t epoch)
 
 uint64_t rtdbd_epoch_next(void)
 {
-    g_current_epoch++;
-    if (g_current_epoch == 0u) g_current_epoch = 1u; /* 跳过回绕 0（非零约束） */
+    /* 复合序：seq 递增，低 16 位固定为本机节点索引。不同节点在同一 seq 上
+     * 并发写会产生不同的 epoch（issue #32：消除同 epoch 数据分裂）。 */
+    uint64_t seq = (g_current_epoch >> RTDBD_EPOCH_SEQ_SHIFT) + 1u;
+    const uint64_t max_seq = UINT64_MAX >> RTDBD_EPOCH_SEQ_SHIFT;
+    if (seq == 0u || seq > max_seq) {
+        /* 饱和（理论极限 2^48 次写）：此时 next 不再前进，同步判据会熄灭；
+         * 明确告警一次，避免静默停摆。 */
+        static bool saturated_warned = false;
+        if (!saturated_warned) {
+            saturated_warned = true;
+            fprintf(stderr,
+                    "rtdbd: epoch seq saturated at max %llu; sync will stall\n",
+                    (unsigned long long)max_seq);
+        }
+        seq = max_seq;
+    }
+    g_current_epoch = (seq << RTDBD_EPOCH_SEQ_SHIFT) | (uint64_t)g_node_index;
+    if (g_current_epoch == 0u) g_current_epoch = 1u; /* 理论不可达（seq≥1） */
     return g_current_epoch;
 }
 
@@ -75,28 +133,41 @@ void rtdbd_epoch_reset_for_test(void)
 {
     g_current_epoch = 0u;
     g_known_max_epoch = 0u; /* 双清：known_max/current 分离后必须同时复位 */
+    g_node_index = 0u;      /* 单测复位（生产由 bind 在启动时设置一次） */
 }
 
 uint32_t rtdbd_epoch_file_format(char *buf, size_t cap, const char *instance,
                                  uint64_t epoch, const char *node_id, uint64_t created_ns)
 {
     if (!buf || cap == 0u) return 0u;
-    int n = snprintf(buf, cap, "instance=%s epoch=%llu node=%s created_ns=%llu\n",
+    int n = snprintf(buf, cap,
+                     "instance=%s epoch=%llu fmt=%u node=%s created_ns=%llu\n",
                      instance ? instance : "", (unsigned long long)epoch,
+                     RTDBD_EPOCH_FILE_FMT_COMPOSITE,
                      node_id ? node_id : "", (unsigned long long)created_ns);
     return n > 0 && (size_t)n < cap ? (uint32_t)n : 0u;
 }
 
 bool rtdbd_epoch_file_parse(const char *text, char *instance, size_t inst_cap,
-                            uint64_t *epoch, char *node_id, size_t node_cap,
+                            uint64_t *epoch, uint32_t *fmt,
+                            char *node_id, size_t node_cap,
                             uint64_t *created_ns)
 {
-    if (!text || !instance || inst_cap == 0u || !epoch || !node_id ||
+    if (!text || !instance || inst_cap == 0u || !epoch || !fmt || !node_id ||
         node_cap == 0u || !created_ns) return false;
     unsigned long long e = 0ull, c = 0ull;
+    unsigned f = 0u;
     char inst[64] = {0}, node[64] = {0};
-    if (sscanf(text, "instance=%63s epoch=%llu node=%63s created_ns=%llu",
-               inst, &e, node, &c) != 4) return false;
+    if (sscanf(text, "instance=%63s epoch=%llu fmt=%u node=%63s created_ns=%llu",
+               inst, &e, &f, node, &c) == 5) {
+        if (f == 0u) return false;
+        *fmt = (uint32_t)f;
+    } else if (sscanf(text, "instance=%63s epoch=%llu node=%63s created_ns=%llu",
+                      inst, &e, node, &c) == 4) {
+        *fmt = RTDBD_EPOCH_FILE_FMT_LEGACY; /* 旧格式：纯序号 */
+    } else {
+        return false;
+    }
     if (e == 0ull) return false;
     strncpy(instance, inst, inst_cap - 1u); instance[inst_cap - 1u] = '\0';
     strncpy(node_id, node, node_cap - 1u); node_id[node_cap - 1u] = '\0';

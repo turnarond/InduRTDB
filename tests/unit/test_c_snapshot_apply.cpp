@@ -231,26 +231,29 @@ TEST(SnapshotApply, TwoNodeConvergenceSimulation)
 {
     rtdbd_epoch_reset_for_test();
     rtdbd_snapshot_apply_reset_for_test();
-    /* 阶段1：A 本地写推进 current 到 2；known_max 仍 0（本机领先，合法） */
-    ASSERT_EQ(rtdbd_epoch_next(), 1u);
-    ASSERT_EQ(rtdbd_epoch_next(), 2u);
-    EXPECT_EQ(rtdbd_epoch_current(), 2u);
+    /* 阶段1：A 本地写推进 current 到 seq=2；known_max 仍 0（本机领先，合法）。
+     * 复合 epoch（issue #32）：值 = seq << 16 | node_index。 */
+    const uint64_t e1 = 1ull << RTDBD_EPOCH_SEQ_SHIFT;
+    const uint64_t e2 = 2ull << RTDBD_EPOCH_SEQ_SHIFT;
+    ASSERT_EQ(rtdbd_epoch_next(), e1);
+    ASSERT_EQ(rtdbd_epoch_next(), e2);
+    EXPECT_EQ(rtdbd_epoch_current(), e2);
     EXPECT_EQ(rtdbd_epoch_known_max(), 0u); /* next() 不碰 known_max */
 
-    /* 阶段2：B（本测试同一进程模拟）收到 A 的 hello epoch=2，observe 进 known_max。
-     * B 自身 current 停在 1（已应用旧数据）——关键：observe 不抬 current。 */
-    /* 先复位模拟 B（current=1、known_max=0），再 observe A 的 2 */
+    /* 阶段2：B（本测试同一进程模拟）收到 A 的 hello epoch=e2，observe 进 known_max。
+     * B 自身 current 停在 e1（已应用旧数据）——关键：observe 不抬 current。 */
+    /* 先复位模拟 B（current=e1、known_max=0），再 observe A 的 e2 */
     rtdbd_epoch_reset_for_test();
-    ASSERT_EQ(rtdbd_epoch_next(), 1u); /* B 已应用 epoch=1 */
-    rtdbd_epoch_observe_known_max(2u); /* 收到 A 的 hello */
-    EXPECT_EQ(rtdbd_epoch_current(), 1u);
-    EXPECT_EQ(rtdbd_epoch_known_max(), 2u);
+    ASSERT_EQ(rtdbd_epoch_next(), e1);   /* B 已应用 seq=1 */
+    rtdbd_epoch_observe_known_max(e2);   /* 收到 A 的 hello */
+    EXPECT_EQ(rtdbd_epoch_current(), e1);
+    EXPECT_EQ(rtdbd_epoch_known_max(), e2);
 
-    /* 阶段3：pull_decide 判据——known_max 2>current 1 且 winner 2>1 且非本机 → 拉 */
+    /* 阶段3：pull_decide 判据——known_max e2>current e1 且 winner e2>e1 且非本机 → 拉 */
     EXPECT_TRUE(rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
-                                  2u, false));
-    /* 不变量反例：若 hello 曾用 advance_to 抬 current 到 2（旧 bug），判据熄灭 */
-    EXPECT_FALSE(rtdbd_pull_decide(2u, 2u, 2u, false));
+                                  e2, false));
+    /* 不变量反例：若 hello 曾用 advance_to 抬 current 到 e2（旧 bug），判据熄灭 */
+    EXPECT_FALSE(rtdbd_pull_decide(e2, e2, e2, false));
 
     /* 阶段4：B apply A 的快照（epoch=2）→ current 升到 2 */
     indurtdb_cfg_t cfg{}; cfg.max_points = 8; cfg.max_subscribers = 0;
@@ -264,16 +267,16 @@ TEST(SnapshotApply, TwoNodeConvergenceSimulation)
     pts[0].type = INDURTDB_TYPE_INT32; pts[0].value.i = 8888;
     pts[0].quality = INDURTDB_QUALITY_GOOD;
     uint32_t applied = 0, failed = 0;
-    ASSERT_TRUE(rtdbd_snapshot_apply(h, ids, pts, 1u, 2u, &applied, &failed));
+    ASSERT_TRUE(rtdbd_snapshot_apply(h, ids, pts, 1u, e2, &applied, &failed));
     EXPECT_EQ(applied, 1u); EXPECT_EQ(failed, 0u);
-    EXPECT_EQ(rtdbd_epoch_current(), 2u); /* apply 发布 current */
-    EXPECT_EQ(rtdbd_epoch_known_max(), 2u);
+    EXPECT_EQ(rtdbd_epoch_current(), e2); /* apply 发布 current */
+    EXPECT_EQ(rtdbd_epoch_known_max(), e2);
 
     /* 阶段5：值落地 + 两门熄灭（收敛完成） */
     indurtdb_point_t got{}; ASSERT_EQ(indurtdb_h_read_point(h, 1, &got), 0);
     EXPECT_EQ(got.value.i, 8888);
     EXPECT_FALSE(rtdbd_pull_decide(rtdbd_epoch_known_max(), rtdbd_epoch_current(),
-                                   2u, false)); /* known_max==current==2 → 不再拉 */
+                                   e2, false)); /* known_max==current==e2 → 不再拉 */
     indurtdb_h_close(h);
     rtdbd_epoch_reset_for_test();
 }
