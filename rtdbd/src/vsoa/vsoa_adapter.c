@@ -755,7 +755,11 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         rtdbd_sync_snapshot_req_t rq;
         memcpy(&rq, req, sizeof(rq));
         uint32_t cap = rtdbd_sync_page_capacity(rq.page_size);
-        uint32_t maxp = a->readonly_max_points ? a->readonly_max_points : 100000u;
+        /* m580cn patch (fix/snapshot-over-100k, f9c8e64/d6602af)：page-0 id 缓存 + 按页只读，
+         * 全量快照 >10 万点；上游合并后清理。 */
+        uint32_t maxp = a->readonly_max_points
+            ? a->readonly_max_points
+            : (RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS);
         /* 命名点 id 缓存：page 0（或缓存未建/容量不足）重建；后续页只读本页点。 */
         if (!a->snap_ids || a->snap_ids_cap < maxp) {
             uint32_t *ids = (uint32_t *)realloc(a->snap_ids, (size_t)maxp * sizeof(uint32_t));

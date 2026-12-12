@@ -24,7 +24,8 @@ extern "C" {
 /* S2b 入站 apply：四段分离 param=header+point_ids、data=points[]。
  * 单页 ≤512 点：data 512*128=65536B；param header+ids 56+512*4=2104B，
  * 分别受 RTDBD_SYNC_RESP_MAX=65665 约束。
- * 页数上限 512：512 页 × 512 点 = 262,144 点（m580cn 容量上限）。 */
+ * 页数上限 512：512 页 × 512 点 = 262,144 点（m580cn 容量上限）。
+ * m580cn patch（fix/snapshot-over-100k，f9c8e64）：>10 万点全量快照；上游合并后清理。 */
 #define RTDBD_SYNC_APPLY_MAX_POINTS 512u
 #define RTDBD_SYNC_APPLY_MAX_PAGES  512u
 #define RTDBD_SYNC_APPLY_TTL_MS     5000u

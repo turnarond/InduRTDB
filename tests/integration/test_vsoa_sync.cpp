@@ -249,7 +249,7 @@ TEST(VsoaSync, HelloSnapshotDeltaWaitAndGate)
     indurtdb_h_close(h);
 }
 
-TEST(SnapshotLargeSource, PagesBeyond100k)
+static void RunLargeSourceCase(uint32_t server_max_points)
 {
     constexpr uint32_t kTotal = 219980u;
     constexpr uint32_t kCap = 512u;
@@ -267,7 +267,7 @@ TEST(SnapshotLargeSource, PagesBeyond100k)
     }
     int pfd[2]; ASSERT_EQ(pipe(pfd), 0);
     pid_t pid = fork(); ASSERT_GE(pid, 0);
-    if (pid == 0) { close(pfd[0]); run_sync_server(pfd[1], h, 262144); }
+    if (pid == 0) { close(pfd[0]); run_sync_server(pfd[1], h, server_max_points); }
     close(pfd[1]);
     uint16_t port = 0;
     ASSERT_EQ(read(pfd[0], &port, sizeof(port)), (ssize_t)sizeof(port));
@@ -338,4 +338,15 @@ TEST(SnapshotLargeSource, PagesBeyond100k)
     kill(pid, SIGTERM);
     int st = 0; waitpid(pid, &st, 0);
     indurtdb_h_close(h);
+}
+
+TEST(SnapshotLargeSource, PagesBeyond100k)
+{
+    RunLargeSourceCase(262144u);
+}
+
+/* readonly_max_points 未注入（0）时也必须覆盖 219,980 点（不得回落 100k 静默钳制）。 */
+TEST(SnapshotLargeSource, FallbackCapacityWithoutInjection)
+{
+    RunLargeSourceCase(0u);
 }
