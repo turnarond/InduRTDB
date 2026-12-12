@@ -504,8 +504,8 @@ bool rtdbd_pull_evidence_json(const char *source_node_id, uint64_t epoch,
     return n > 0 && (size_t)n < cap;
 }
 
-/* ---- 入站多页重组（1 组 × 400 页 × 256 点，TTL 5s，单线程） ----
- * P3：100k 点约 391 页；直接写入调用方输出数组，不再保留第二份点集缓冲。 */
+/* ---- 入站多页重组（1 组 × 512 页 × 512 点 = 262,144 点，TTL 5s，单线程） ----
+ * 219,980 点约 430 页；直接写入调用方输出数组，不再保留第二份点集缓冲。 */
 #define RTDBD_APPLY_MAX_TOTAL (RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS)
 #define RTDBD_APPLY_PAGE_WORDS ((RTDBD_SYNC_APPLY_MAX_PAGES + 63u) / 64u)
 typedef struct {

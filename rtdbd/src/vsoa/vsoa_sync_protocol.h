@@ -18,14 +18,15 @@
 extern "C" {
 #endif
 
-/* S2 页大小上限：受 adapter resp[8192] 约束（vsoa_adapter.c:38），
- * 偏离 13 号:193 的 128KB/160 帧——S2b 扩缓冲后再对齐。 */
+/* S2 页大小上限：受 RTDBD_SYNC_RESP_MAX（64KB 级）约束；S2b 已扩缓冲。 */
 #define RTDBD_SYNC_RESP_MAX      65665u
 #define RTDBD_SYNC_WAIT_MAX      16u
 /* S2b 入站 apply：四段分离 param=header+point_ids、data=points[]。
- * 单页 ≤63 点：param 56+63*4=308B、data 63*128=8064B < 8192B（尺寸预算见 S2b 卡）。 */
+ * 单页 ≤512 点：data 512*128=65536B；param header+ids 56+512*4=2104B，
+ * 分别受 RTDBD_SYNC_RESP_MAX=65665 约束。
+ * 页数上限 512：512 页 × 512 点 = 262,144 点（m580cn 容量上限）。 */
 #define RTDBD_SYNC_APPLY_MAX_POINTS 512u
-#define RTDBD_SYNC_APPLY_MAX_PAGES  200u
+#define RTDBD_SYNC_APPLY_MAX_PAGES  512u
 #define RTDBD_SYNC_APPLY_TTL_MS     5000u
 #define RTDBD_SYNC_WAIT_TIMEOUT_MS 3000u
 
