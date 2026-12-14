@@ -37,6 +37,11 @@ uint32_t rtdbd_sync_page_count(uint32_t n_points, uint32_t page_capacity);
  * 候选投影同源时被门2 蕴含；门2(winner>current)是主判据。不得化简为
  * winner<=known_max（observe 同源后近乎恒真，会重新堵死拉取）。 */
 bool rtdbd_pull_page0_due(bool in_flight, uint64_t in_flight_epoch, uint64_t winner_epoch);
+/* issue #36：全量拉取会话 epoch 钉住。page_index==0（或尚无钉住值）时钉住
+ * current；后续页沿用钉住值——源端拉取期间任意写推进 current 不再改变本组
+ * 页的 epoch，避免接收端 (epoch,total_pages,node_id) 不匹配而把整次拉取
+ * 重置回 page 0。pin 为空返回 current（无会话状态的安全退化）。 */
+uint64_t rtdbd_pull_epoch_pin(uint64_t *pin, uint32_t page_index, uint64_t current);
 bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
                        uint64_t winner_epoch, bool winner_is_self);
 

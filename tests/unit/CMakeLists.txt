@@ -165,6 +165,15 @@ if(TARGET test_c_sync_watermark)
         ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
 
+# issue #36：全量拉取会话 epoch 钉住（纯逻辑，page 0 定值、后续页回放）。
+if(TARGET test_c_sync_pull_pin)
+    target_sources(test_c_sync_pull_pin PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c)
+    target_include_directories(test_c_sync_pull_pin PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+endif()
+
 # S4：VSOA NOTIFY 延迟旁路环（纯逻辑，无 SDK）。
 if(TARGET test_c_notify_latency)
     target_sources(test_c_notify_latency PRIVATE
