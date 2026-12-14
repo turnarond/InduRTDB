@@ -4,6 +4,21 @@ All notable changes to InduRTDB.
 
 ---
 
+## [Unreleased] — 拉取会话 epoch 钉住（issue #36）
+
+### Fixed
+- **全量快照拉取期间源端写导致整次拉取重置（issue #36/I-1）**：`/sync/snapshot/full`
+  响应改为 page 0 钉住本次拉取 epoch、后续页回放该值（per-cli `pull_epoch_pin`，
+  断链清零）。源端拉取期间的本地写仍推进 current，但同组页 epoch 不再变化，接收端
+  `(epoch,total_pages,node_id)` 判据不再把拉取重置回 page 0；完成后的 applied epoch
+  可能落后源端 current，下一轮 refresh 因 `winner>current` 再拉（保留更新窗口）。
+
+### Tests
+- 新增 `test_c_sync_pull_pin`（5 用例：page 0 钉住、后续页回放、重拉重钉、中途页退化、
+  NULL 退化）；真机大表复测见 issue #36。
+
+---
+
 ## [3.12.1] — 2026-12-04「正式版（发布门归零）」
 
 > **正式版**：B 段 P3/P6/P7/P8/P9/P10/P11 七项均按现场机器证据置 `measured` 并经独立签；`release_gate.py --conditions` FAIL=0、`check_all.sh` ALL GREEN、OFF ctest 80/80、API 117。正式 tag `v3.12.1`，已合入 `main`/`release/v3.12`。历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。生产支持口径仍按长稳验收另行确定，本版不宣称生产支持。

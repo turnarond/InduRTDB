@@ -71,6 +71,9 @@ typedef struct {
     bool                   used;
     rtdbd_session_t        session;
     rtdbd_sync_peer_state_t sync_state;
+    /* issue #36：全量拉取会话钉住的 epoch（page 0 定值、后续页回放；
+     * 0=无进行中的拉取）。断链清零，防 cli_id 复用串台。 */
+    uint64_t               pull_epoch_pin;
 } rtdbd_vsoa_cli_entry_t;
 
 struct rtdbd_vsoa_adapter {
@@ -273,6 +276,7 @@ static void vsoa_on_cli(void *arg, vsoa_server_t *server, vsoa_cli_id_t id, bool
             }
             a->cli[i].id = id;
             a->cli[i].used = true;
+            a->cli[i].pull_epoch_pin = 0u;
             a->cli[i].session.cred.uid = a->default_uid;
             a->cli[i].session.cred.cred_ok = (a->default_uid != 0);
             return;
@@ -303,6 +307,7 @@ static void vsoa_on_cli(void *arg, vsoa_server_t *server, vsoa_cli_id_t id, bool
                     memset(&a->wait_ctx[k], 0, sizeof(a->wait_ctx[k]));
                 }
             }
+            a->cli[i].pull_epoch_pin = 0u;
             a->cli[i].used = false;
             a->cli[i].id = 0;
             return;
@@ -766,7 +771,17 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         uint32_t n = (start < n_all && cap > 0u) ? (n_all - start < cap ? n_all - start : cap) : 0u;
         rtdbd_sync_snapshot_apply_hdr_t hp;
         memset(&hp, 0, sizeof(hp));
-        hp.epoch = rtdbd_epoch_current();
+        /* issue #36：page 0 钉住本次拉取的 epoch，后续页回放该值。源端拉取
+         * 期间的本地写会推进 current，但本组页 epoch 保持一致，接收端
+         * (epoch,total_pages,node_id) 判据不再把整次拉取重置回 page 0。
+         * 代价：完成后的 applied epoch 可能落后于源端 current，下一轮 refresh
+         * 会因 winner>current 再拉一次（方向正确、不丢更新窗口）。 */
+        rtdbd_vsoa_cli_entry_t *ce = cli_entry_for(a, id);
+        const uint64_t page_epoch =
+            ce ? rtdbd_pull_epoch_pin(&ce->pull_epoch_pin, rq.page_index,
+                                      rtdbd_epoch_current())
+               : rtdbd_epoch_current();
+        hp.epoch = page_epoch;
         const char *ln = sync_local_node_id(a, s);
         if (ln) { size_t k = strlen(ln); if (k >= sizeof(hp.node_id)) k = sizeof(hp.node_id) - 1u;
                   memcpy(hp.node_id, ln, k); }

@@ -80,6 +80,15 @@ bool rtdbd_pull_page0_due(bool in_flight, uint64_t in_flight_epoch, uint64_t win
     return in_flight_epoch != winner_epoch; /* 同 epoch 已有拉取在飞，不重复发 page 0 */
 }
 
+uint64_t rtdbd_pull_epoch_pin(uint64_t *pin, uint32_t page_index, uint64_t current)
+{
+    if (!pin) return current;
+    if (page_index == 0u || *pin == 0u) {
+        *pin = current; /* 新拉取（或重连后中途页）：以当次 current 重新钉住 */
+    }
+    return *pin;
+}
+
 bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
                        uint64_t winner_epoch, bool winner_is_self)
 {
