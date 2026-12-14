@@ -2216,8 +2216,10 @@ static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
     uint32_t applied = 0u, failed = 0u;
     if (g_h && rtdbd_snapshot_apply(g_h, ids, pts, count, epoch, &applied, &failed)) {
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                        "P10/P11 pull_full applied=%u failed=%u epoch=%llu",
-                        (unsigned)applied, (unsigned)failed, (unsigned long long)epoch);
+                        "P10/P11 pull_full applied=%u failed=%u skipped=%u epoch=%llu",
+                        (unsigned)applied, (unsigned)failed,
+                        (unsigned)rtdbd_snapshot_apply_last_skipped(),
+                        (unsigned long long)epoch);
         if (g_pull_evidence_file) {
             char js[512];
             if (rtdbd_pull_evidence_json(g_pull_source_node_id[0] ? g_pull_source_node_id : "unknown",

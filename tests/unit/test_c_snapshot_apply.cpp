@@ -280,3 +280,91 @@ TEST(SnapshotApply, TwoNodeConvergenceSimulation)
     indurtdb_h_close(h);
     rtdbd_epoch_reset_for_test();
 }
+
+/* issue #34：点级 LWW——apply 按 source_timestamp_ns 逐点比较，旧值跳过；
+ * 有跳过说明本地存在更新值，推进本机 epoch 触发对端回拉（否则 epoch 判据下
+ * 胜者（对端）不拉、败者（本机）保留新值 → 单向永久分叉）。 */
+
+TEST_F(SnapshotApplyTest, LwwOlderIncomingSkippedKeepsLocalAndBumpsEpoch) {
+    indurtdb_point_t old_pts[kN];
+    memcpy(old_pts, pts[1], sizeof(old_pts));
+    for (uint32_t i = 0; i < kN; ++i) {
+        old_pts[i].source_timestamp_ns = 500u; /* 早于 SetUp 落地的 1000+i */
+        old_pts[i].value.i = 999;
+    }
+    uint32_t applied = 0, failed = 0;
+    ASSERT_TRUE(rtdbd_snapshot_apply(h, ids, old_pts, kN, 2u, &applied, &failed));
+    EXPECT_EQ(applied, 0u);
+    EXPECT_EQ(failed, 0u);
+    EXPECT_EQ(rtdbd_snapshot_apply_last_skipped(), kN);
+    for (uint32_t i = 0; i < kN; ++i) {
+        indurtdb_point_t cur{};
+        ASSERT_EQ(indurtdb_h_read_point(h, ids[i], &cur), 0);
+        EXPECT_EQ(cur.value.i, 100);
+        EXPECT_EQ(cur.source_timestamp_ns, 1000u + i);
+    }
+    /* advance_to(2) 后因有跳过再 next()：测试未绑定节点索引 → (seq=1)<<16。 */
+    EXPECT_GT(rtdbd_epoch_current(), 2u);
+}
+
+TEST_F(SnapshotApplyTest, LwwNewerIncomingWinsWithoutSkip) {
+    uint32_t applied = 0, failed = 0;
+    ASSERT_TRUE(rtdbd_snapshot_apply(h, ids, pts[1], kN, 2u, &applied, &failed));
+    EXPECT_EQ(applied, kN);
+    EXPECT_EQ(failed, 0u);
+    EXPECT_EQ(rtdbd_snapshot_apply_last_skipped(), 0u);
+    for (uint32_t i = 0; i < kN; ++i) {
+        indurtdb_point_t cur{};
+        ASSERT_EQ(indurtdb_h_read_point(h, ids[i], &cur), 0);
+        EXPECT_EQ(cur.value.i, 200);
+    }
+    EXPECT_EQ(rtdbd_epoch_current(), 2u); /* 无跳过 → 不额外推高 */
+}
+
+TEST_F(SnapshotApplyTest, LwwEqualTimestampAppliesLastArrival) {
+    indurtdb_point_t eq[kN];
+    memcpy(eq, pts[0], sizeof(eq));
+    for (uint32_t i = 0; i < kN; ++i) {
+        eq[i].value.i = 300; /* ts 与本地相同：>= 语义应用（同值源收敛/初始化依赖） */
+    }
+    uint32_t applied = 0, failed = 0;
+    ASSERT_TRUE(rtdbd_snapshot_apply(h, ids, eq, kN, 2u, &applied, &failed));
+    EXPECT_EQ(applied, kN);
+    EXPECT_EQ(rtdbd_snapshot_apply_last_skipped(), 0u);
+    for (uint32_t i = 0; i < kN; ++i) {
+        indurtdb_point_t cur{};
+        ASSERT_EQ(indurtdb_h_read_point(h, ids[i], &cur), 0);
+        EXPECT_EQ(cur.value.i, 300);
+    }
+}
+
+TEST_F(SnapshotApplyTest, LwwDisjointConcurrentWritesBothPreserved) {
+    /* 本地 p0 为更新写（ts 5000）；对端快照 p0 旧、p1 新、其余更旧。 */
+    int32_t v = 111;
+    ASSERT_EQ(indurtdb_h_write_quality_ts(h, ids[0], INDURTDB_TYPE_INT32, &v,
+                                          5000u, INDURTDB_QUALITY_GOOD), 0);
+    indurtdb_point_t in[kN];
+    memcpy(in, pts[1], sizeof(in));
+    for (uint32_t i = 0; i < kN; ++i) {
+        in[i].source_timestamp_ns = 500u;
+        in[i].value.i = 999;
+    }
+    in[0].source_timestamp_ns = 1000u; /* 对端 p0 旧于本地 ts 5000 → 跳过 */
+    in[1].source_timestamp_ns = 4000u; /* 对端 p1 新于本地 ts 1001 → 应用 */
+    in[1].value.i = 222;
+    uint32_t applied = 0, failed = 0;
+    ASSERT_TRUE(rtdbd_snapshot_apply(h, ids, in, kN, 3u, &applied, &failed));
+    EXPECT_EQ(applied, 1u);
+    EXPECT_EQ(failed, 0u);
+    EXPECT_EQ(rtdbd_snapshot_apply_last_skipped(), kN - 1u);
+    indurtdb_point_t cur{};
+    ASSERT_EQ(indurtdb_h_read_point(h, ids[0], &cur), 0);
+    EXPECT_EQ(cur.value.i, 111); /* 本地 p0 保留 */
+    ASSERT_EQ(indurtdb_h_read_point(h, ids[1], &cur), 0);
+    EXPECT_EQ(cur.value.i, 222); /* 对端 p1 应用 */
+    for (uint32_t i = 2; i < kN; ++i) {
+        ASSERT_EQ(indurtdb_h_read_point(h, ids[i], &cur), 0);
+        EXPECT_EQ(cur.value.i, 100); /* 更旧的入站值全部跳过 */
+    }
+    EXPECT_GT(rtdbd_epoch_current(), 3u); /* 有跳过 → 推高触发对端回拉 */
+}

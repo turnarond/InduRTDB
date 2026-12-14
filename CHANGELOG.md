@@ -4,7 +4,7 @@ All notable changes to InduRTDB.
 
 ---
 
-## [Unreleased] — 拉取会话 epoch 钉住（issue #36）
+## [Unreleased] — 拉取 epoch 钉住 / 点级 LWW（issue #36 / #34）
 
 ### Fixed
 - **全量快照拉取期间源端写导致整次拉取重置（issue #36/I-1）**：`/sync/snapshot/full`
@@ -13,9 +13,19 @@ All notable changes to InduRTDB.
   `(epoch,total_pages,node_id)` 判据不再把拉取重置回 page 0；完成后的 applied epoch
   可能落后源端 current，下一轮 refresh 因 `winner>current` 再拉（保留更新窗口）。
 
+### Changed
+- **点级 LWW（issue #34）**：`rtdbd_snapshot_apply` 按 `source_timestamp_ns` 逐点比较，
+  入站更旧的值跳过（保留本地较新值）、相等/更新则应用；跳过不计失败。存在跳过时在
+  `advance_to(snapshot_epoch)` 后再 `next()` 推高本机 epoch，触发对端（epoch 胜者）
+  回拉本地较新值，避免 epoch 判据下单侧永久分叉。`applied` 为实际写入点数，新增
+  `rtdbd_snapshot_apply_last_skipped()` 观测跳过数。**多写部署须保证节点时钟同步**
+  （LWW 正确性依赖 `source_timestamp_ns` 可比）。
+
 ### Tests
 - 新增 `test_c_sync_pull_pin`（5 用例：page 0 钉住、后续页回放、重拉重钉、中途页退化、
   NULL 退化）；真机大表复测见 issue #36。
+- 新增 `test_c_snapshot_apply` LWW 用例（旧值跳过+推高 epoch / 新值应用 / 相等应用 /
+  并发不同点双方保留）；真机复测见 issue #34。
 
 ---
 
