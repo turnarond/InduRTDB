@@ -89,6 +89,21 @@ uint64_t rtdbd_pull_epoch_pin(uint64_t *pin, uint32_t page_index, uint64_t curre
     return *pin;
 }
 
+bool rtdbd_pull_stalled(uint64_t now_ns, uint64_t last_progress_ns, bool in_flight,
+                        uint64_t timeout_ns)
+{
+    if (!in_flight || timeout_ns == 0u) return false;
+    if (last_progress_ns == 0u) return true; /* 在飞却无进度标记：视为停滞 */
+    if (now_ns <= last_progress_ns) return false;
+    return (now_ns - last_progress_ns) > timeout_ns;
+}
+
+bool rtdbd_pull_empty_page_ignorable(uint32_t page_index, uint32_t total_pages)
+{
+    if (total_pages == 0u) return false; /* total 未知：不忽略，交给正常重组判据 */
+    return page_index >= total_pages;    /* 越界页空响应（窗口预取越界）可忽略 */
+}
+
 bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
                        uint64_t winner_epoch, bool winner_is_self)
 {

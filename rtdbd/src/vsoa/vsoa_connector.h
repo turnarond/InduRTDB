@@ -93,6 +93,10 @@ bool rtdbd_connector_pull_window_open(const rtdbd_connector_t *c, uint32_t max_p
 bool rtdbd_connector_pull_in_flight(const rtdbd_connector_t *c);
 uint64_t rtdbd_connector_pull_epoch(const rtdbd_connector_t *c);
 uint32_t rtdbd_connector_pull_next_page(const rtdbd_connector_t *c);
+/* issue #38：拉取停滞看门狗。页进度（发送/响应）超过 timeout 无更新 → 丢弃本次
+ * 拉取状态，下一轮从 page 0 重试；返回 true 表示已重置。默认 5s。 */
+#define RTDBD_PULL_STALL_TIMEOUT_NS (5ull * 1000000000ull)
+bool rtdbd_connector_pull_watchdog(rtdbd_connector_t *c, uint64_t timeout_ns);
 int  rtdbd_connector_fds(rtdbd_connector_t *c, fd_set *rfds); /* 返回并入 fd 数 */
 void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds);
 
