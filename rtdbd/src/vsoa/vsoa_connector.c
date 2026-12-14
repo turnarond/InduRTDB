@@ -109,6 +109,9 @@ struct rtdbd_connector {
     rtdbd_connector_peer_t peers[RTDBD_CONNECTOR_MAX_PEERS]; /* 配置来源（含失败者） */
     uint64_t       last_attempt_ns[RTDBD_CONNECTOR_MAX_PEERS];
     uint64_t       last_sync_hello_ns[RTDBD_CONNECTOR_MAX_PEERS];
+    /* issue #38：通用 hello 最近发送时刻；连接仍在但 hello 回调丢失时按周期重发，
+     * 避免 hello_ok 永久为 0 → 永不发 sync hello → 永远无候选/不拉取。 */
+    uint64_t       last_hello_ns[RTDBD_CONNECTOR_MAX_PEERS];
     char           token[64];
     char           service_id[64];
     uint32_t n;
@@ -164,6 +167,7 @@ uint32_t rtdbd_connector_n(rtdbd_connector_t *c)
 static rtdbd_connector_pull_apply_fn g_pull_apply_fn = NULL;
 static void *g_pull_apply_ctx = NULL;
 static uint64_t g_pull_start_ns = 0u; /* T4a/P3：本次全量拉取起点（page 0） */
+static uint64_t g_pull_last_progress_ns = 0u; /* issue #38：最近页进度（发送/回调） */
 static bool g_pull_in_flight = false;
 static uint64_t g_pull_epoch = 0u;
 static uint32_t g_pull_next_page = 0u;
@@ -194,6 +198,37 @@ static uint64_t connector_now_ns(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
+
+/* issue #38：丢弃本次拉取状态（停滞看门狗/失败重置），下一轮从 page 0 重新开始。 */
+static void connector_pull_reset(void)
+{
+    g_pull_in_flight = false;
+    g_pull_page_pending = false;
+    g_pull_pages_in_flight = 0u;
+    g_pull_next_page = 0u;
+    g_pull_total_pages = 0u;
+    g_pull_epoch = 0u;
+    g_pull_last_progress_ns = 0u;
+}
+
+static void mark_disconnected(rtdbd_connector_t *c, uint32_t idx);
+
+bool rtdbd_connector_pull_watchdog(rtdbd_connector_t *c, uint64_t timeout_ns)
+{
+    const uint64_t now = connector_now_ns();
+    if (!rtdbd_pull_stalled(now, g_pull_last_progress_ns, g_pull_in_flight, timeout_ns)) {
+        return false;
+    }
+    connector_pull_reset();
+    /* issue #38：停滞可能是"半死连接"（is_connect 仍真但响应不再返回）——
+     * 仅重置拉取会在旧连接上无限重试；强制断开，由 retry_once 重建连接。
+     * 重连后 tick 会重新 hello/选源并从 page 0 拉取。 */
+    if (c && g_pull_peer_idx < c->n && c->clients[g_pull_peer_idx]) {
+        mark_disconnected(c, g_pull_peer_idx);
+    }
+    return true;
+}
+
 static uint32_t g_pull_ids[RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS];
 static indurtdb_point_t g_pull_pts[RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS];
 
@@ -205,23 +240,34 @@ void rtdbd_connector_set_pull_apply(rtdbd_connector_pull_apply_fn fn, void *ctx)
 static void connector_pull_full_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h, vsoa_payload_t *p)
 {
     (void)c; (void)arg;
-    if (!h || h->status != 0x80u || !p || !p->param || !p->data) {
-        g_pull_in_flight = false; g_pull_page_pending = false; g_pull_pages_in_flight = 0u;
-        g_pull_next_page = 0u; g_pull_total_pages = 0u; g_pull_epoch = 0u; /* 失败后下一轮重试 page 0 */
+    g_pull_last_progress_ns = connector_now_ns(); /* issue #38：任一页响应即算进度 */
+    if (!h || h->status != 0x80u || !p || !p->param) {
+        connector_pull_reset();
         return;
     }
     const rtdbd_sync_snapshot_apply_hdr_t *hdr =
         (const rtdbd_sync_snapshot_apply_hdr_t *)p->param;
     if (p->param_len < sizeof(*hdr)) {
-        g_pull_in_flight = false; g_pull_page_pending = false; g_pull_pages_in_flight = 0u;
-        g_pull_next_page = 0u; g_pull_total_pages = 0u; g_pull_epoch = 0u; return;
+        connector_pull_reset();
+        return;
     }
-    uint32_t n = hdr->n_points;
-    if (n == 0u || n > RTDBD_SYNC_APPLY_MAX_POINTS ||
+    if (hdr->n_points == 0u) {
+        /* issue #38：窗口预取的越界页（page>=total）空响应非致命——只释放
+         * in-flight 槽位，不把整次拉取重置回 page 0；界内空页仍按异常重置。 */
+        if (rtdbd_pull_empty_page_ignorable(hdr->page_index, hdr->total_pages)) {
+            if (g_pull_pages_in_flight > 0u) --g_pull_pages_in_flight;
+            g_pull_page_pending = false;
+            return;
+        }
+        connector_pull_reset();
+        return;
+    }
+    const uint32_t n = hdr->n_points;
+    if (n > RTDBD_SYNC_APPLY_MAX_POINTS || !p->data ||
         p->param_len != sizeof(*hdr) + (size_t)n * sizeof(uint32_t) ||
         p->data_len != (size_t)n * sizeof(indurtdb_point_t)) {
-        g_pull_in_flight = false; g_pull_page_pending = false; g_pull_pages_in_flight = 0u;
-        g_pull_next_page = 0u; g_pull_total_pages = 0u; g_pull_epoch = 0u; return;
+        connector_pull_reset();
+        return;
     }
     const uint32_t *ids = (const uint32_t *)(hdr + 1);
     const indurtdb_point_t *pts = (const indurtdb_point_t *)p->data;
@@ -229,8 +275,8 @@ static void connector_pull_full_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h
     if (!rtdbd_connector_apply_absorb(hdr->epoch, hdr->node_id, hdr->total_pages,
                                       hdr->page_index, ids, pts, n,
                                       g_pull_ids, g_pull_pts, &out_n)) {
-        g_pull_in_flight = false; g_pull_page_pending = false; g_pull_pages_in_flight = 0u;
-        g_pull_next_page = 0u; g_pull_total_pages = 0u; g_pull_epoch = 0u; return;
+        connector_pull_reset();
+        return;
     }
     if (g_pull_pages_in_flight > 0u) --g_pull_pages_in_flight;
     g_pull_page_pending = false;
@@ -257,6 +303,7 @@ static void connector_pull_full_cb(void *arg, vsoa_client_t *c, vsoa_header_t *h
 bool rtdbd_connector_pull_full(rtdbd_connector_t *c, uint32_t peer_idx, uint32_t page_index, uint64_t epoch_hint)
 {
     if (!c || peer_idx >= c->n || !c->clients[peer_idx]) return false;
+    g_pull_last_progress_ns = connector_now_ns(); /* issue #38：发出任一页即算进度 */
     rtdbd_sync_snapshot_req_t rq;
     memset(&rq, 0, sizeof(rq));
     rq.page_index = page_index;
@@ -351,6 +398,7 @@ rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, u
         c->clients[idx] = cli;
         /* S2b：主动发通用 hello（同步 token 鉴权；失败不致命，主循环可重试）。 */
         (void)connector_send_hello(c, idx, token, service_id);
+        c->last_hello_ns[idx] = connector_now_ns();
     }
     return c;
 }
@@ -380,6 +428,7 @@ static void mark_disconnected(rtdbd_connector_t *c, uint32_t idx)
     c->clients[idx] = NULL;
     rtdbd_connector_disconnect_reset(&c->hello_ok[idx], &c->peer_state[idx],
                                      &c->last_sync_hello_ns[idx]);
+    c->last_hello_ns[idx] = 0u;
     c->last_attempt_ns[idx] = connector_now_ns(); /* 重建退避，避免抖动风暴 */
 }
 
@@ -391,7 +440,15 @@ void rtdbd_connector_refresh_once(rtdbd_connector_t *c, uint64_t interval_ns)
         if (!c->clients[i]) continue;
         /* 静默断连兜底：input 未读到事件时也能通过 is_connect 发现。 */
         if (!vsoa_client_is_connect(c->clients[i])) { mark_disconnected(c, i); continue; }
-        if (!c->hello_ok[i]) continue;
+        if (!c->hello_ok[i]) {
+            /* issue #38：连接仍在但通用 hello 回调丢失 → 周期重发；否则 hello_ok
+             * 永久为 0，sync hello/候选/拉取全部不会发生（大表清洁构建实测停滞）。 */
+            if (rtdbd_connector_retry_due(now, c->last_hello_ns[i], interval_ns)) {
+                c->last_hello_ns[i] = now;
+                (void)connector_send_hello(c, i, c->token, c->service_id);
+            }
+            continue;
+        }
         if (!rtdbd_connector_retry_due(now, c->last_sync_hello_ns[i], interval_ns)) continue;
         c->last_sync_hello_ns[i] = now;
         if (!rtdbd_connector_send_sync_hello(c, i)) {
@@ -432,6 +489,7 @@ void rtdbd_connector_retry_once(rtdbd_connector_t *c, uint64_t interval_ns)
         c->last_sync_hello_ns[i] = 0u;
         memset(&c->peer_state[i], 0, sizeof(c->peer_state[i]));
         (void)connector_send_hello(c, i, c->token, c->service_id);
+        c->last_hello_ns[i] = connector_now_ns();
         fprintf(stderr, "rtdbd connector: retry %s OK\n", c->peers[i].addr);
     }
 }

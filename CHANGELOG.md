@@ -4,7 +4,7 @@ All notable changes to InduRTDB.
 
 ---
 
-## [Unreleased] — 拉取 epoch 钉住 / 点级 LWW（issue #36 / #34）
+## [Unreleased] — 拉取 epoch 钉住 / 点级 LWW / 大表拉取停滞（issue #36 / #34 / #38）
 
 ### Fixed
 - **全量快照拉取期间源端写导致整次拉取重置（issue #36/I-1）**：`/sync/snapshot/full`
@@ -12,6 +12,14 @@ All notable changes to InduRTDB.
   断链清零）。源端拉取期间的本地写仍推进 current，但同组页 epoch 不再变化，接收端
   `(epoch,total_pages,node_id)` 判据不再把拉取重置回 page 0；完成后的 applied epoch
   可能落后源端 current，下一轮 refresh 因 `winner>current` 再拉（保留更新窗口）。
+- **大表全量拉取偶发启动停滞（issue #38）**：① 通用 hello 在连接存活但回调丢失时
+  按周期重发（否则 `hello_ok` 永久为 0，永不发 sync hello/无候选）；② 拉取页进度
+  停滞看门狗（5s 无任一页发送/响应 → 丢弃本次拉取状态，并**断开该 peer 连接**由
+  retry 重建，覆盖“is_connect 仍真但响应不再返回”的半死连接）；③ 越界页空响应
+  （窗口预取 page≥total）忽略，不再触发接收端按坏帧整次重置；④ 拉取在途窗口
+  32→1 页——512 点/页≈65KB SAR，32 页≈2MB 突发会使 VSOA client 连接周期性重置
+  （真机 430 页复现：hello/拉取状态反复清零、永不完成）；窗口 2/4 仍有偶发长恢复，
+  **窗口=1 在 126/128 连续重启 3/3 稳定（430 页约 45s）**。
 
 ### Changed
 - **点级 LWW（issue #34）**：`rtdbd_snapshot_apply` 按 `source_timestamp_ns` 逐点比较，
@@ -22,8 +30,8 @@ All notable changes to InduRTDB.
   （LWW 正确性依赖 `source_timestamp_ns` 可比）。
 
 ### Tests
-- 新增 `test_c_sync_pull_pin`（5 用例：page 0 钉住、后续页回放、重拉重钉、中途页退化、
-  NULL 退化）；真机大表复测见 issue #36。
+- 新增 `test_c_sync_pull_pin`（12 用例：page 0 钉住/后续页回放/重拉重钉/中途页退化/
+  NULL 退化 + 停滞看门狗 4 + 越界空页 3）；真机大表复测见 issue #36/#38。
 - 新增 `test_c_snapshot_apply` LWW 用例（旧值跳过+推高 epoch / 新值应用 / 相等应用 /
   并发不同点双方保留）；真机复测见 issue #34。
 
