@@ -21,13 +21,21 @@ extern "C" {
 /**
  * 逐点应用快照。point_ids[i] 与 points[i] 一一对应（indurtdb_point_t 无 id 字段）。
  * - 陈旧快照（snapshot_epoch < current）：整组拒绝，applied=failed=0，返回 false；
- * - 成功：全部点写入后 rtdbd_epoch_advance_to(snapshot_epoch)，返回 true；
+ * - 点级 LWW（issue #34）：入站 source_timestamp_ns < 本地点时间戳 → 跳过该点
+ *   （保留本地较新值；相等/更新则应用）。跳过不计失败；有跳过时在
+ *   advance_to(snapshot_epoch) 后再 next() 推高本机 epoch，触发对端（epoch
+ *   胜者）回拉本地较新值，避免 epoch 判据下单向永久分叉。
+ * - 成功：写入若干点后 rtdbd_epoch_advance_to(snapshot_epoch)（有跳过再加 next），
+ *   返回 true；applied=实际写入点数，skipped 经 getter 读取；
  * - 失败（id 越界/只读点）：已写点不回滚、epoch 不推进，返回 false + 计数。
  * 保真 value/type/quality/source_timestamp_ns；timestamp_ns 公开 API 无法回填。
  */
 bool rtdbd_snapshot_apply(indurtdb_t *h, const uint32_t *point_ids,
                           const indurtdb_point_t *points, uint32_t count,
                           uint64_t snapshot_epoch, uint32_t *applied, uint32_t *failed);
+
+/** 最近一次 apply 的 LWW 跳过点数（被拒绝/未调用时为 0）。 */
+uint32_t rtdbd_snapshot_apply_last_skipped(void);
 
 /** 受控 view 栅门查询：applying 期间 true。 */
 bool rtdbd_snapshot_apply_is_applying(void);
