@@ -4,7 +4,7 @@ All notable changes to InduRTDB.
 
 ---
 
-## [Unreleased]
+## [Unreleased] — 全量快照 >10 万点 / 拉取 epoch 钉住 / 点级 LWW / 大表拉取停滞（issue #35 / #36 / #34 / #38）
 
 ### Fixed
 - **rtdbd 全量快照 >10 万点（m580cn/1.9.9 前置）**：`/sync/snapshot/full` 源端改为 page 0 建命名点 id 缓存、按页只读（去 100k 静态点阵）；入站 apply 页数/总点数上限 200 页/102,400 → **512 页/262,144**，`g_pull_*` 按总点数（34.6MB）重组；页契约不变。
@@ -13,11 +13,29 @@ All notable changes to InduRTDB.
   断链清零）。源端拉取期间的本地写仍推进 current，但同组页 epoch 不再变化，接收端
   `(epoch,total_pages,node_id)` 判据不再把拉取重置回 page 0；完成后的 applied epoch
   可能落后源端 current，下一轮 refresh 因 `winner>current` 再拉（保留更新窗口）。
+- **大表全量拉取偶发启动停滞（issue #38）**：① 通用 hello 在连接存活但回调丢失时
+  按周期重发（否则 `hello_ok` 永久为 0，永不发 sync hello/无候选）；② 拉取页进度
+  停滞看门狗（5s 无任一页发送/响应 → 丢弃本次拉取状态，并**断开该 peer 连接**由
+  retry 重建，覆盖“is_connect 仍真但响应不再返回”的半死连接）；③ 越界页空响应
+  （窗口预取 page≥total）忽略，不再触发接收端按坏帧整次重置；④ 拉取在途窗口
+  32→1 页——512 点/页≈65KB SAR，32 页≈2MB 突发会使 VSOA client 连接周期性重置
+  （真机 430 页复现：hello/拉取状态反复清零、永不完成）；窗口 2/4 仍有偶发长恢复，
+  **窗口=1 在 126/128 连续重启 3/3 稳定（430 页约 45s）**。
+
+### Changed
+- **点级 LWW（issue #34）**：`rtdbd_snapshot_apply` 按 `source_timestamp_ns` 逐点比较，
+  入站更旧的值跳过（保留本地较新值）、相等/更新则应用；跳过不计失败。存在跳过时在
+  `advance_to(snapshot_epoch)` 后再 `next()` 推高本机 epoch，触发对端（epoch 胜者）
+  回拉本地较新值，避免 epoch 判据下单侧永久分叉。`applied` 为实际写入点数，新增
+  `rtdbd_snapshot_apply_last_skipped()` 观测跳过数。**多写部署须保证节点时钟同步**
+  （LWW 正确性依赖 `source_timestamp_ns` 可比）。
 
 ### Tests
-- 大表覆盖：219,980 点源端分页（page 0/195/429/越界）与 430 页 apply 乱序重组；126/128 ARMv7 真机 219,980 点全量拉取/应用、高站号（id=200000）写触发（约 6s）、双机 RSS 约 80MB、点数一致。
-- 新增 `test_c_sync_pull_pin`（5 用例：page 0 钉住、后续页回放、重拉重钉、中途页退化、
-  NULL 退化）；真机大表复测见 issue #36。
+- **大表覆盖（#35）**：219,980 点源端分页（page 0/195/429/越界）与 430 页 apply 乱序重组；126/128 ARMv7 真机 219,980 点全量拉取/应用、高站号（id=200000）写触发、双机 RSS 约 80MB、点数一致（静默源；叠加 #38 恢复机制后连续重启 3/3 收敛，约 45s）。
+- 新增 `test_c_sync_pull_pin`（12 用例：page 0 钉住/后续页回放/重拉重钉/中途页退化/
+  NULL 退化 + 停滞看门狗 4 + 越界空页 3）；真机大表复测见 issue #36/#38。
+- 新增 `test_c_snapshot_apply` LWW 用例（旧值跳过+推高 epoch / 新值应用 / 相等应用 /
+  并发不同点双方保留）；真机复测见 issue #34。
 
 ---
 

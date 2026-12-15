@@ -2216,8 +2216,10 @@ static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
     uint32_t applied = 0u, failed = 0u;
     if (g_h && rtdbd_snapshot_apply(g_h, ids, pts, count, epoch, &applied, &failed)) {
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                        "P10/P11 pull_full applied=%u failed=%u epoch=%llu",
-                        (unsigned)applied, (unsigned)failed, (unsigned long long)epoch);
+                        "P10/P11 pull_full applied=%u failed=%u skipped=%u epoch=%llu",
+                        (unsigned)applied, (unsigned)failed,
+                        (unsigned)rtdbd_snapshot_apply_last_skipped(),
+                        (unsigned long long)epoch);
         if (g_pull_evidence_file) {
             char js[512];
             if (rtdbd_pull_evidence_json(g_pull_source_node_id[0] ? g_pull_source_node_id : "unknown",
@@ -2285,10 +2287,14 @@ static void rtdbd_p10p11_sync_tick(void)
             if (page0_due) {
                 (void)rtdbd_connector_pull_full(g_connector, i, 0u, res.winner_epoch);
             }
-            /* 补足 in-flight 窗口：一帧内可发多页，避免每轮只推进一页导致 T3 墙钟超标。 */
-            for (uint32_t k = 0u; k < 32u; ++k) {
+            /* 补足 in-flight 窗口。issue #38：512 点/页 ≈65KB（SAR），32 页≈2MB
+             * 突发会使 VSOA client 连接周期性重置（真机 430 页拉取中 hello/拉取
+             * 状态反复清零、永不完成）；实测窗口 2/4 仍有偶发长恢复，**窗口=1
+             * （逐页 ≈65KB）在 126/128 连续重启 3/3 稳定（430 页约 45s）**。
+             * 配合 hello 重试/停滞看门狗（停滞即断开重连）/越界空页容错覆盖偶发断链。 */
+            for (uint32_t k = 0u; k < 1u; ++k) {
                 if (!rtdbd_connector_pull_in_flight(g_connector) ||
-                    !rtdbd_connector_pull_window_open(g_connector, 32u)) break;
+                    !rtdbd_connector_pull_window_open(g_connector, 1u)) break;
                 (void)rtdbd_connector_pull_full(g_connector, i,
                                                  rtdbd_connector_pull_next_page(g_connector),
                                                  res.winner_epoch);
@@ -3172,6 +3178,12 @@ int main(int argc, char** argv)
         if (g_vsoa_peer) rtdbd_vsoa_adapter_wait_pump(g_vsoa_peer); /* S2c：双 adapter 均 pump */
         rtdbd_connector_retry_once(g_connector, 2000000000ULL); /* 2s retry failed peers */
         rtdbd_connector_refresh_once(g_connector, 5000000000ULL); /* 5s refresh epoch/digest */
+        /* issue #38：页进度看门狗——页响应丢失时丢弃本次拉取，下一轮从 page 0 重试。 */
+        if (g_connector &&
+            rtdbd_connector_pull_watchdog(g_connector, RTDBD_PULL_STALL_TIMEOUT_NS)) {
+            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_WARN,
+                            "P10/P11 pull stalled (no page progress), retry from page 0");
+        }
         rtdbd_sync_stats_set_connector_n(g_connector ? rtdbd_connector_n(g_connector) : 0u,
                                          g_connector ? rtdbd_connector_connected_n(g_connector) : 0u);
         rtdbd_p10p11_sync_tick(); /* P10/P11：选源 + 拉全量文件证据（非阻塞） */

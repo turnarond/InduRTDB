@@ -40,3 +40,35 @@ TEST(PullEpochPin, UnpinnedLaterPageFallsBackToCurrent) {
 TEST(PullEpochPin, NullPinReturnsCurrent) {
     EXPECT_EQ(rtdbd_pull_epoch_pin(nullptr, 3u, 42u), 42u);
 }
+
+/* issue #38：拉取停滞看门狗（页响应丢失/hello 丢失时不再永久卡死）。 */
+TEST(PullStallWatchdog, NotInFlightNeverStalls) {
+    EXPECT_FALSE(rtdbd_pull_stalled(1000u, 0u, false, 500u));
+}
+
+TEST(PullStallWatchdog, InFlightWithinTimeout) {
+    EXPECT_FALSE(rtdbd_pull_stalled(1000u, 800u, true, 500u));
+}
+
+TEST(PullStallWatchdog, InFlightExceedsTimeout) {
+    EXPECT_TRUE(rtdbd_pull_stalled(1500u, 800u, true, 500u));
+}
+
+TEST(PullStallWatchdog, ZeroProgressMarkerStallsWhenInFlight) {
+    EXPECT_TRUE(rtdbd_pull_stalled(1000u, 0u, true, 500u));
+}
+
+/* issue #38：越界页空响应（page>=total）可忽略；界内空页仍按异常处理。 */
+TEST(PullEmptyPage, OvershootPageIgnorable) {
+    EXPECT_TRUE(rtdbd_pull_empty_page_ignorable(430u, 430u));
+    EXPECT_TRUE(rtdbd_pull_empty_page_ignorable(431u, 430u));
+}
+
+TEST(PullEmptyPage, InRangeNotEmpty) {
+    EXPECT_FALSE(rtdbd_pull_empty_page_ignorable(429u, 430u));
+    EXPECT_FALSE(rtdbd_pull_empty_page_ignorable(0u, 430u));
+}
+
+TEST(PullEmptyPage, UnknownTotalNotIgnorable) {
+    EXPECT_FALSE(rtdbd_pull_empty_page_ignorable(1u, 0u));
+}

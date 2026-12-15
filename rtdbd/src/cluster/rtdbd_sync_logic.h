@@ -42,6 +42,12 @@ bool rtdbd_pull_page0_due(bool in_flight, uint64_t in_flight_epoch, uint64_t win
  * 页的 epoch，避免接收端 (epoch,total_pages,node_id) 不匹配而把整次拉取
  * 重置回 page 0。pin 为空返回 current（无会话状态的安全退化）。 */
 uint64_t rtdbd_pull_epoch_pin(uint64_t *pin, uint32_t page_index, uint64_t current);
+/* issue #38：拉取停滞看门狗。在飞且超过 timeout 无任何页进度（或进度标记为 0）
+ * → 需要丢弃本次拉取状态并从 page 0 重试（页响应/请求丢失不再永久卡死）。 */
+bool rtdbd_pull_stalled(uint64_t now_ns, uint64_t last_progress_ns, bool in_flight,
+                        uint64_t timeout_ns);
+/* issue #38：越界页空响应（page>=total，窗口预取越界）可忽略；界内空页仍按异常。 */
+bool rtdbd_pull_empty_page_ignorable(uint32_t page_index, uint32_t total_pages);
 bool rtdbd_pull_decide(uint64_t known_max, uint64_t current,
                        uint64_t winner_epoch, bool winner_is_self);
 
