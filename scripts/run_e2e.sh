@@ -107,8 +107,10 @@ run_migration_stage() {
     rm -f /dev/shm/indurtdb_e2e_v2src /dev/shm/indurtdb_e2e_v3dst 2>/dev/null || true
 
     echo "   -> 生成合成 v2 源段 (e2e_v2src)"
+    # max_subscribers 须 ≥ rtdbd 固定 attach 容量 RTDBD_MAX_CLIENTS=128
+    # （rtdbd 的 --max-subs 是每连接订阅上限，不用于段订阅者槽位）。
     if ! python3 "$REPO_ROOT/tools/irt_migrate/tests/make_v2_fixture.py" \
-            --id e2e_v2src --max-points 16 --max-subs 2 --names 3; then
+            --id e2e_v2src --max-points 16 --max-subs 128 --names 3; then
         echo "   ASSERT FAIL: 无法生成 v2 源段"
         return 1
     fi
