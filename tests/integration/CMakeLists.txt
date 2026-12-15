@@ -556,7 +556,7 @@ if(INDURTDB_ENABLE_VSOA)
     add_test(NAME test_vsoa_cluster COMMAND test_vsoa_cluster)
 
     # ---- S2：同步通道两进程 loopback e2e（hello/snapshot/delta/wait + 门禁）----
-    add_executable(test_vsoa_sync test_vsoa_sync.cpp
+    add_executable(test_vsoa_sync test_vsoa_sync.cpp test_snapshot_apply_large.cpp
         ${PROJECT_SOURCE_DIR}/rtdbd/src/vsoa/vsoa_adapter.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_snapshot_apply.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/vsoa/vsoa_connector.c

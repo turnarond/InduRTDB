@@ -33,9 +33,9 @@ namespace {
 struct RpcRes {
     bool done = false;
     uint8_t status = 0;
-    char param[256] = {0};
+    char param[4096] = {0};
     size_t param_len = 0;
-    uint8_t data[8304] = {0};
+    uint8_t data[66000] = {0};
     size_t data_len = 0;
 };
 
@@ -95,7 +95,7 @@ static int sync_noop_handler(void *, uint16_t, const uint8_t *, size_t,
     return RTDBD_ST_NOT_IMPLEMENTED; /* 本测试所有 URL 均为 adapter 专有分支，不走 handler */
 }
 
-static void run_sync_server(int wfd, indurtdb_t *h)
+static void run_sync_server(int wfd, indurtdb_t *h, uint32_t max_points)
 {
     rtdbd_vsoa_handler_t handler;
     handler.handle = sync_noop_handler;
@@ -105,6 +105,7 @@ static void run_sync_server(int wfd, indurtdb_t *h)
     rtdbd_dispatch_cfg_t dc; memset(&dc, 0, sizeof(dc));
     rtdbd_vsoa_adapter_set_cfg(a, &dc);
     rtdbd_vsoa_adapter_set_handle(a, h);
+    rtdbd_vsoa_adapter_set_readonly_sources(a, nullptr, max_points);
     rtdbd_vsoa_adapter_add_token(a, "tok-sync-peer", 0, 0, "peer-node", RTDBD_ROLE_SYNC_PEER);
     rtdbd_vsoa_adapter_add_token(a, "tok-sync-admin", 0, 0, "admin-node", RTDBD_ROLE_SYNC_ADMIN);
     rtdbd_vsoa_adapter_set_sync_node_id(a, "node-local");
@@ -143,7 +144,7 @@ TEST(VsoaSync, HelloSnapshotDeltaWaitAndGate)
     }
     int pfd[2]; ASSERT_EQ(pipe(pfd), 0);
     pid_t pid = fork(); ASSERT_GE(pid, 0);
-    if (pid == 0) { close(pfd[0]); run_sync_server(pfd[1], h); }
+    if (pid == 0) { close(pfd[0]); run_sync_server(pfd[1], h, 64); }
     close(pfd[1]);
     uint16_t port = 0;
     ASSERT_EQ(read(pfd[0], &port, sizeof(port)), (ssize_t)sizeof(port));
@@ -246,4 +247,106 @@ TEST(VsoaSync, HelloSnapshotDeltaWaitAndGate)
     kill(pid, SIGTERM);
     int st = 0; waitpid(pid, &st, 0);
     indurtdb_h_close(h);
+}
+
+static void RunLargeSourceCase(uint32_t server_max_points)
+{
+    constexpr uint32_t kTotal = 219980u;
+    constexpr uint32_t kCap = 512u;
+    constexpr uint32_t kPages = 430u;
+    indurtdb_cfg_t cfg{}; cfg.max_points = 262144; cfg.max_subscribers = 0;
+    char inst[64];
+    snprintf(inst, sizeof(inst), "vsoa_snap_large_%d", (int)getpid());
+    indurtdb_t *h = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&h, inst, &cfg), 0);
+    for (uint32_t id = 0; id < kTotal; ++id) {
+        char name[32];
+        snprintf(name, sizeof(name), "big/%u", id);
+        ASSERT_EQ(indurtdb_h_create_point(h, id, name, INDURTDB_TYPE_INT32,
+                                          INDURTDB_ACCESS_READ_WRITE), 0);
+    }
+    int pfd[2]; ASSERT_EQ(pipe(pfd), 0);
+    pid_t pid = fork(); ASSERT_GE(pid, 0);
+    if (pid == 0) { close(pfd[0]); run_sync_server(pfd[1], h, server_max_points); }
+    close(pfd[1]);
+    uint16_t port = 0;
+    ASSERT_EQ(read(pfd[0], &port, sizeof(port)), (ssize_t)sizeof(port));
+    close(pfd[0]);
+    ASSERT_NE(port, 0);
+
+    vsoa_client_t *c = vsoa_client_create(nullptr, nullptr);
+    ASSERT_NE(c, nullptr);
+    struct sockaddr_in addr; memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET; addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    struct timespec ts; ts.tv_sec = 5; ts.tv_nsec = 0;
+    char info[256] = {0};
+    ASSERT_TRUE(vsoa_client_connect(c, (struct sockaddr *)&addr, sizeof(addr),
+                                    &ts, nullptr, info, sizeof(info))) << info;
+    rtdbd_vsoa_hello_req_t hr; memset(&hr, 0, sizeof(hr));
+    strcpy(hr.token, "tok-sync-peer"); strcpy(hr.service_id, "peer-node");
+    RpcRes hr_res;
+    ASSERT_TRUE(call_rpc(c, "/indurtdb/v1/hello", &hr, sizeof(hr), &hr_res));
+    ASSERT_EQ(hr_res.status, 0x80);
+
+    auto fetch = [&](uint32_t page, RpcRes *r) {
+        rtdbd_sync_snapshot_req_t rq{}; rq.page_index = page; rq.page_size = kCap;
+        return call_rpc(c, "/indurtdb/v1/sync/snapshot/full", &rq, sizeof(rq), r);
+    };
+    RpcRes r0;
+    ASSERT_TRUE(fetch(0, &r0));
+    ASSERT_EQ(r0.status, 0x80);
+    ASSERT_GE(r0.param_len, sizeof(rtdbd_sync_snapshot_apply_hdr_t));
+    rtdbd_sync_snapshot_apply_hdr_t h0; memcpy(&h0, r0.param, sizeof(h0));
+    EXPECT_EQ(h0.page_index, 0u);
+    EXPECT_EQ(h0.total_pages, kPages);
+    EXPECT_EQ(h0.n_points, kCap);
+    EXPECT_EQ(r0.data_len, (size_t)kCap * sizeof(indurtdb_point_t));
+    const uint32_t *ids0 = (const uint32_t *)(r0.param + sizeof(h0));
+    EXPECT_EQ(ids0[0], 0u);
+    EXPECT_EQ(ids0[kCap - 1], kCap - 1u);
+
+    RpcRes r195;
+    ASSERT_TRUE(fetch(195, &r195));
+    ASSERT_EQ(r195.status, 0x80);
+    rtdbd_sync_snapshot_apply_hdr_t h195; memcpy(&h195, r195.param, sizeof(h195));
+    EXPECT_EQ(h195.n_points, kCap);
+    const uint32_t *ids195 = (const uint32_t *)(r195.param + sizeof(h195));
+    EXPECT_EQ(ids195[0], 195u * kCap);
+    EXPECT_EQ(ids195[100000u - 195u * kCap], 100000u);
+    EXPECT_EQ(ids195[kCap - 1], 195u * kCap + kCap - 1u);
+
+    RpcRes rlast;
+    ASSERT_TRUE(fetch(kPages - 1, &rlast));
+    ASSERT_EQ(rlast.status, 0x80);
+    rtdbd_sync_snapshot_apply_hdr_t hlast; memcpy(&hlast, rlast.param, sizeof(hlast));
+    EXPECT_EQ(hlast.n_points, kTotal - (kPages - 1u) * kCap);
+    const uint32_t *idslast = (const uint32_t *)(rlast.param + sizeof(hlast));
+    EXPECT_EQ(idslast[0], (kPages - 1u) * kCap);
+    EXPECT_EQ(idslast[hlast.n_points - 1u], kTotal - 1u);
+    for (uint32_t i = 0; i + 1u < hlast.n_points; ++i)
+        EXPECT_EQ(idslast[i + 1u], idslast[i] + 1u);
+
+    RpcRes roob;
+    ASSERT_TRUE(fetch(kPages, &roob));
+    ASSERT_EQ(roob.status, 0x80);
+    rtdbd_sync_snapshot_apply_hdr_t hoob; memcpy(&hoob, roob.param, sizeof(hoob));
+    EXPECT_EQ(hoob.n_points, 0u);
+    EXPECT_EQ(roob.data_len, 0u);
+
+    vsoa_client_close(c);
+    kill(pid, SIGTERM);
+    int st = 0; waitpid(pid, &st, 0);
+    indurtdb_h_close(h);
+}
+
+TEST(SnapshotLargeSource, PagesBeyond100k)
+{
+    RunLargeSourceCase(262144u);
+}
+
+/* readonly_max_points 未注入（0）时也必须覆盖 219,980 点（不得回落 100k 静默钳制）。 */
+TEST(SnapshotLargeSource, FallbackCapacityWithoutInjection)
+{
+    RunLargeSourceCase(0u);
 }

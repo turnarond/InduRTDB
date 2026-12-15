@@ -4,9 +4,10 @@ All notable changes to InduRTDB.
 
 ---
 
-## [Unreleased] — 拉取 epoch 钉住 / 点级 LWW / 大表拉取停滞（issue #36 / #34 / #38）
+## [Unreleased] — 全量快照 >10 万点 / 拉取 epoch 钉住 / 点级 LWW / 大表拉取停滞（issue #35 / #36 / #34 / #38）
 
 ### Fixed
+- **rtdbd 全量快照 >10 万点（m580cn/1.9.9 前置）**：`/sync/snapshot/full` 源端改为 page 0 建命名点 id 缓存、按页只读（去 100k 静态点阵）；入站 apply 页数/总点数上限 200 页/102,400 → **512 页/262,144**，`g_pull_*` 按总点数（34.6MB）重组；页契约不变。
 - **全量快照拉取期间源端写导致整次拉取重置（issue #36/I-1）**：`/sync/snapshot/full`
   响应改为 page 0 钉住本次拉取 epoch、后续页回放该值（per-cli `pull_epoch_pin`，
   断链清零）。源端拉取期间的本地写仍推进 current，但同组页 epoch 不再变化，接收端
@@ -30,6 +31,7 @@ All notable changes to InduRTDB.
   （LWW 正确性依赖 `source_timestamp_ns` 可比）。
 
 ### Tests
+- **大表覆盖（#35）**：219,980 点源端分页（page 0/195/429/越界）与 430 页 apply 乱序重组；126/128 ARMv7 真机 219,980 点全量拉取/应用、高站号（id=200000）写触发、双机 RSS 约 80MB、点数一致（静默源；叠加 #38 恢复机制后连续重启 3/3 收敛，约 45s）。
 - 新增 `test_c_sync_pull_pin`（12 用例：page 0 钉住/后续页回放/重拉重钉/中途页退化/
   NULL 退化 + 停滞看门狗 4 + 越界空页 3）；真机大表复测见 issue #36/#38。
 - 新增 `test_c_snapshot_apply` LWW 用例（旧值跳过+推高 epoch / 新值应用 / 相等应用 /
