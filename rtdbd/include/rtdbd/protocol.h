@@ -284,7 +284,8 @@ RTDBD_STATIC_ASSERT(sizeof(rtdbd_rename_req_t) == 72, "rtdbd_rename_req_t must b
  * 既有 22 个 opcode 与 libindurtdb.a ABI 一字不改。沿用 :74-78 的 v3.11 范式。
  * rtdbd_peer_t 原在 rtdbd/src/cluster/rtdbd_peer_table.h，按方案评审结论提升为
  * **协议单一真源**（本文件）；irtcli 公共头按既有惯例重新声明同构结构对外暴露，
- * 本头仍不随 SDK 安装（顶层 CMakeLists.txt 只装 include/indurtdb 与 client/include/irtcli）。
+ * 本头随 rtdbd 头目录安装（issue #42 起 include/rtdbd/ 与 rtdbd_embed 一起安装，
+ * 供嵌入宿主使用）；irtcli 公共头仍不包含本头，保持客户端 SDK 隔离。
  */
 #define RTDBD_OP_SET_PEERS 23u
 #define RTDBD_OP_GET_PEERS 24u

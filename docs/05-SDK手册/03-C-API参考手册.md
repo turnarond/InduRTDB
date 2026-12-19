@@ -1,12 +1,12 @@
 # InduRTDB C API 参考手册
 
-**版本**: 3.11.0 | **更新日期**: 2026-11-07 | **变更**: v3.11 为 1 万订阅与批量 I/O，**无公开 C API 变更**；公开 API 仍为 **117 个**：v1 全局函数 **62** + v2 句柄函数 **55**。
+**版本**: 3.12.1 | **更新日期**: 2026-12-19 | **变更**: issue #42 新增 v2 句柄 API `indurtdb_h_detach()`（保段脱离）；公开 API 为 **118 个**：v1 全局函数 **62** + v2 句柄函数 **56**。
 
 > 此前本段长期记为「90 个 = 47 + 43」，而 v3.7 主题 A/B 已新增多个 API。该计数是 `scripts/check_api_count.py`（CI 第一道门禁）的基准，两者失配会让流水线在 10 秒内直接失败。改动 API 时须同步三处：本文首段 · 该脚本 `EXPECTED_*` · 其注释中的版本标注。
 >
-> **v3.12 计划增量（D8，尚未实现）**：`indurtdb_h_wait_sync()` 已在 `13` 号裁决 §9.1 冻结为新增公开 API，但实现尚未开工（第二签硬条件未闭环前禁止写代码）。落地后计数变为 **118 = 62 + 56**，须同步本文首段、`docs/06-开发规划` 与 `check_api_count.py` 的 `EXPECTED_*`；该脚本已用 `PLANNED_V2_APIS` 台账显式登记目标基准 56/118，并在「API 已落地但基准未同步」时强制 FAIL，防止静默漂移。
+> **v3.12 计划增量（D8，尚未实现）**：`indurtdb_h_wait_sync()` 已在 `13` 号裁决 §9.1 冻结为新增公开 API，但实现尚未开工（第二签硬条件未闭环前禁止写代码）。issue #42 已先落地 `indurtdb_h_detach()`（118 = 62 + 56）；`wait_sync` 落地后计数变为 **119 = 62 + 57**，须同步本文首段、`docs/06-开发规划` 与 `check_api_count.py` 的 `EXPECTED_*`；该脚本已用 `PLANNED_V2_APIS` 台账显式登记目标基准 57/119，并在「API 已落地但基准未同步」时强制 FAIL，防止静默漂移。
 >
-> **判据等价替换（2026-11-07 独立第三签裁定 A′，见 `reviews/v3.12-整改复验-独立第三签.md`）**：复评第二签硬条件 1 的字面要求为「`check_api_count.py` 基准同步 56/118」。**当前生效基准 `EXPECTED_*` 仍为 55/117**（与真实头文件一致），56/118 是 `PLANNED_V2_APIS` 派生登记的**目标基准** `target_*`，不是已同步的基准。第三签独立实测确认：该 API 尚未实现（`grep wait_sync` 0 命中），机械改 `EXPECTED_V2=56` 会让门禁恒红，违反「门禁必须可证伪、不允许恒红或恒绿」；故裁定此为**原字面判据的等价替换**，非「基准已同步」。该替换及提请单 §2 中「由实现方改写的复验判据」已在条件台账 HC1 note 与 13 号 §10.3 留痕，避免后续复验误读。
+> **判据等价替换（2026-11-07 独立第三签裁定 A′，见 `reviews/v3.12-整改复验-独立第三签.md`）**：复评第二签硬条件 1 的字面要求为「`check_api_count.py` 基准同步 56/118」。当时基准 `EXPECTED_*` 为 55/117（与真实头文件一致），56/118 是 `PLANNED_V2_APIS` 派生登记的**目标基准** `target_*`；issue #42 已把基准同步为 56/118（`indurtdb_h_detach` 落地），`wait_sync` 的目标基准顺延为 57/119。第三签独立实测确认：该 API 尚未实现（`grep wait_sync` 0 命中），机械改 `EXPECTED_V2=56` 会让门禁恒红，违反「门禁必须可证伪、不允许恒红或恒绿」；故裁定此为**原字面判据的等价替换**，非「基准已同步」。该替换及提请单 §2 中「由实现方改写的复验判据」已在条件台账 HC1 note 与 13 号 §10.3 留痕，避免后续复验误读。
 
 **头文件**: `<indurtdb/indurtdb.h>`
 **链接**: `-lindurtdb -lpthread -lrt`
@@ -18,7 +18,7 @@
 v3.4 起支持**去单例化**：同一进程可同时持有多个实例，各自读写互不干扰。
 
 - `indurtdb_t`：不透明句柄（定义于库实现）。
-- `indurtdb_h_open(&h, instance_id, &cfg)` / `indurtdb_h_close(h)`：打开 / 关闭实例。
+- `indurtdb_h_open(&h, instance_id, &cfg)` / `indurtdb_h_close(h)` / `indurtdb_h_detach(h)`：打开 / 关闭 / 保留共享内存段地脱离实例。
 - v2 函数一律加 `_h_` 前缀（C 无重载），入参首位为 `indurtdb_t* h`，返回**语义化错误码**（见下）。
 - v1 的 62 个全局函数**全部保留**，行为不变，等于默认句柄 `g_default` 的薄封装 —— 既有调用方**零改动**即可升级到 v3.4。v1 在 v3.5 起标注 `deprecated` 并最终移除。
 
@@ -51,13 +51,13 @@ indurtdb_h_close(b);
 
 > v1 接口向后兼容：只判 `< 0` 的旧代码行为完全不变；`ERR_NOT_INIT` 对 v1 被映射回 `-1`。
 
-### v2 句柄函数完整清单（共 55 个）
+### v2 句柄函数完整清单（共 56 个）
 
 所有 `indurtdb_h_*` 与对应 v1 全局函数**签名同构**（仅入参首位多 `indurtdb_t* h`），返回**语义化错误码**（见上方错误码表）。下表为全量收录，与 `indurtdb.h` 公开 API 一一对应。
 
 | v2 句柄函数 | 对应 v1 | 类别 |
 |---|---|---|
-| `indurtdb_h_open` / `indurtdb_h_close` / `indurtdb_h_is_initialized` | `indurtdb_initialize` / `indurtdb_shutdown` / `indurtdb_is_initialized` | 生命周期 |
+| `indurtdb_h_open` / `indurtdb_h_close` / `indurtdb_h_detach` / `indurtdb_h_is_initialized` | `indurtdb_initialize` / `indurtdb_shutdown` / `indurtdb_detach` / `indurtdb_is_initialized` | 生命周期 |
 | `indurtdb_h_write_bool` / `h_write_int32` / `h_write_double` / `h_write_string` | `indurtdb_write_bool/int32/double/string` | 写·单点 |
 | `indurtdb_h_write_int64` / `h_write_uint32` / `h_write_float` | `indurtdb_write_int64/uint32/float` | 写·单点（v3.4 类型扩展） |
 | `indurtdb_h_write_bool_ts` / `h_write_int32_ts` / `h_write_double_ts` / `h_write_string_ts` | `indurtdb_write_*_ts` | 写·携带采集时刻 |
@@ -196,6 +196,26 @@ void indurtdb_detach(void);
 `indurtdb_shutdown()`，owner 语义会删除整段，把「配置写错」升级为「运行时注册的点位与已
 写入的值一并销毁」。改用 `indurtdb_detach()` 后，下一次启动仍可 attach 原段，由运维修正
 问题即可恢复。
+
+### indurtdb_h_detach（v3.12.1 / issue #42）
+
+```c
+void indurtdb_h_detach(indurtdb_t* h);
+```
+
+v2 句柄版本的保段脱离：释放句柄对应的进程本地资源并解除映射，但**不删除共享内存段**。
+
+- owner 调用：清零段头 `owner_pid`，并在 `header.flags` 置 `IRT_HDR_FLAG_DETACHED`
+  （该字段在 CRC 范围内，函数内自动重封）；后续同类（`indurtdb_h_open` 或 rtdbd）
+  attach 时识别标记并重新接管 owner、清标记。普通段（无标记且 `owner_pid==0`）保持
+  既有语义，不触发接管。
+- 非 owner 调用：仅解除映射，等价于 `indurtdb_h_close(h)`，不改写段头；fork 后的子进程
+  即使继承 `owner=true`，因 `owner_pid` 为父 PID，也按非 owner 处理（保护存活父进程的段）。
+- 幂等；`h == NULL` 安全无操作。v1 `indurtdb_detach()` 委托本函数（对默认句柄调用）。
+- 并发约束：detach 与后续 attach 须串行化（旧句柄释放后新进程再 attach），不提供无协调的
+  并发接管仲裁。
+- 典型用途：`rtdbd_embed_stop(rt, true)` 保段停止、CLI 配置/自检 fail-fast 保段；
+  也可用于“优雅交付重启”：旧 owner detach 后新进程 attach 既有段并接着读写。
 
 ### indurtdb_is_initialized
 

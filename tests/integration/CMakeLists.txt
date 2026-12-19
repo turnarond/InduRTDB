@@ -188,6 +188,9 @@ if(TARGET rtdbd)
     target_compile_definitions(test_rtdbd_config PRIVATE
         _GNU_SOURCE
         RTDBD_BIN="$<TARGET_FILE:rtdbd>")
+    if(INDURTDB_ENABLE_VSOA)
+        target_compile_definitions(test_rtdbd_config PRIVATE TEST_VSOA_BUILD=1)
+    endif()
     set_target_properties(test_rtdbd_config PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_dependencies(test_rtdbd_config rtdbd)
@@ -337,7 +340,9 @@ add_test(NAME IR4_PeersRuntime COMMAND IR4_PeersRuntime)
 # 放在 if(INDURTDB_ENABLE_VSOA) 块之外：默认 OFF 构建也注册并运行。
 add_executable(IR4_RbeCounters IR4_RbeCounters.cpp
     ${PROJECT_SOURCE_DIR}/rtdbd/src/session/rtdbd_session.c
-    ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c)
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+)
 target_include_directories(IR4_RbeCounters PRIVATE
     ${PROJECT_SOURCE_DIR}/include
     ${PROJECT_SOURCE_DIR}/rtdbd/include
@@ -372,7 +377,9 @@ if(INDURTDB_ENABLE_VSOA)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+)
     target_include_directories(test_vsoa_e2e PRIVATE
         ${PROJECT_SOURCE_DIR}/include
         ${PROJECT_SOURCE_DIR}/rtdbd/include
@@ -405,7 +412,9 @@ if(INDURTDB_ENABLE_VSOA)
             ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
             ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
             ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
-            ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+            ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+)
         target_include_directories(test_hc_agent_e2e PRIVATE
             ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
             ${PROJECT_SOURCE_DIR}/rtdbd/src ${VSOA_SDK_ROOT}/include/libvsoa)
@@ -535,7 +544,9 @@ if(INDURTDB_ENABLE_VSOA)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+)
     target_include_directories(test_vsoa_cluster PRIVATE
         ${PROJECT_SOURCE_DIR}/include
         ${PROJECT_SOURCE_DIR}/rtdbd/include
@@ -576,7 +587,9 @@ if(INDURTDB_ENABLE_VSOA)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+)
     target_include_directories(test_vsoa_sync PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
         ${PROJECT_SOURCE_DIR}/rtdbd/src
@@ -616,7 +629,9 @@ if(INDURTDB_ENABLE_VSOA)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+)
     target_include_directories(IR5_NotifyDirection PRIVATE
         ${PROJECT_SOURCE_DIR}/include
         ${PROJECT_SOURCE_DIR}/rtdbd/include
@@ -656,7 +671,9 @@ add_executable(test_hB_health test_hB_health.cpp
     ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
-    ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+)
 target_include_directories(test_hB_health PRIVATE
     ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include ${PROJECT_SOURCE_DIR}/rtdbd/src)
 target_link_libraries(test_hB_health PRIVATE GTest::gtest GTest::gtest_main indurtdb)
@@ -671,7 +688,9 @@ add_executable(test_hC_readonly test_hC_readonly.cpp
     ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/policy.c
     ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
-    ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c
+    ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+)
 target_include_directories(test_hC_readonly PRIVATE
     ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include ${PROJECT_SOURCE_DIR}/rtdbd/src)
 target_link_libraries(test_hC_readonly PRIVATE GTest::gtest GTest::gtest_main indurtdb)
@@ -732,3 +751,21 @@ target_include_directories(test_vsoa_notify_gate PRIVATE ${PROJECT_SOURCE_DIR}/i
 target_link_libraries(test_vsoa_notify_gate PRIVATE GTest::gtest GTest::gtest_main indurtdb)
 set_target_properties(test_vsoa_notify_gate PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME IR5_NotifyGateExport COMMAND test_vsoa_notify_gate --gtest_filter=ReleaseGateP9.IR5_NotifyGateExport)
+
+# ---- issue #42：rtdbd 可嵌入运行时（rtdbd_embed 库目标，OFF 构建可跑）----
+if(TARGET rtdbd)
+    add_executable(test_embed_runtime test_embed_runtime.cpp)
+    target_link_libraries(test_embed_runtime PRIVATE
+        GTest::gtest GTest::gtest_main rtdbd_embed indurtdb)
+    target_include_directories(test_embed_runtime PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/include)
+    target_compile_definitions(test_embed_runtime PRIVATE _GNU_SOURCE)
+    if(INDURTDB_ENABLE_VSOA)
+        target_compile_definitions(test_embed_runtime PRIVATE INDURTDB_ENABLE_VSOA=1)
+    endif()
+    set_target_properties(test_embed_runtime PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_dependencies(test_embed_runtime rtdbd)
+    add_test(NAME test_embed_runtime COMMAND test_embed_runtime)
+endif()

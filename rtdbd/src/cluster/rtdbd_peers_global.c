@@ -20,6 +20,14 @@ rtdbd_peer_table_t *rtdbd_peers_global(void)
     return &g_peers_global;
 }
 
+void rtdbd_peers_reset(void)
+{
+    rtdbd_peer_table_init(&g_peers_global);
+    memset(g_self, 0, sizeof(g_self));
+    g_boot_id = 0u;
+    g_local_offset = 0u;
+}
+
 const char *rtdbd_peers_self_addr(void)
 {
     return g_self;

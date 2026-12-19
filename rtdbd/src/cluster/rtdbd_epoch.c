@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "logbuf.h"
+
 static uint64_t g_current_epoch = 0u;
 /* S2c epoch 分离：known_max = hello 观察到的对端最大 epoch（单调不回退）；
  * current = 本机已应用数据 epoch（仅 next()/advance_to() 推进）。二者解耦。 */
@@ -76,7 +78,7 @@ uint64_t rtdbd_epoch_next(void)
         static bool saturated_warned = false;
         if (!saturated_warned) {
             saturated_warned = true;
-            fprintf(stderr,
+            irt_logbuf_emit_global(RTDBD_LOG_ERROR,
                     "rtdbd: epoch seq saturated at max %llu; sync will stall\n",
                     (unsigned long long)max_seq);
         }
@@ -129,11 +131,16 @@ int rtdbd_epoch_key_compare(const rtdbd_epoch_key_t *a, const rtdbd_epoch_key_t 
     return 0;
 }
 
-void rtdbd_epoch_reset_for_test(void)
+void rtdbd_epoch_reset(void)
 {
     g_current_epoch = 0u;
     g_known_max_epoch = 0u; /* 双清：known_max/current 分离后必须同时复位 */
     g_node_index = 0u;      /* 单测复位（生产由 bind 在启动时设置一次） */
+}
+
+void rtdbd_epoch_reset_for_test(void)
+{
+    rtdbd_epoch_reset();
 }
 
 uint32_t rtdbd_epoch_file_format(char *buf, size_t cap, const char *instance,

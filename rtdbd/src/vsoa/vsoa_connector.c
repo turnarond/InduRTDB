@@ -15,6 +15,7 @@
 #include "vsoa/vsoa_adapter.h" /* RTDBD_VSOA_URL_PREFIX + POD 定义（无 VSOA SDK 符号，OFF 构建安全） */
 #include "cluster/rtdbd_sync_logic.h"
 #include "cluster/rtdbd_epoch.h" /* epoch 分离：observe_known_max / current */
+#include "logbuf.h" /* issue #42：全局日志 sink（嵌入宿主接管诊断输出） */
 #include "stats.h" /* T4a/P3：snapshot_stats 生产埋点 */
 
 /* 出站 URL 单一来源（宏）——供连接器出站与单测共用，OFF 构建亦可见。 */
@@ -390,7 +391,8 @@ rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, u
         if (!cli) continue;
         if (!vsoa_client_connect(cli, (const struct sockaddr *)&addr, sizeof(addr),
                                  &connect_timeout, NULL, connect_info, sizeof(connect_info))) {
-            fprintf(stderr, "rtdbd connector: defer %s:%u (%s)\n",
+            irt_logbuf_emit_global(RTDBD_LOG_WARN,
+                    "rtdbd connector: defer %s:%u (%s)\n",
                     peers[i].addr, (unsigned)RTDBD_CONNECTOR_DEF_PORT, connect_info);
             vsoa_client_close(cli);
             continue;
@@ -480,7 +482,8 @@ void rtdbd_connector_retry_once(rtdbd_connector_t *c, uint64_t interval_ns)
         char info[256] = {0};
         if (!vsoa_client_connect(cli, (const struct sockaddr *)&addr, sizeof(addr),
                                  &connect_timeout, NULL, info, sizeof(info))) {
-            fprintf(stderr, "rtdbd connector: retry %s failed: %s\n", c->peers[i].addr, info);
+            irt_logbuf_emit_global(RTDBD_LOG_WARN,
+                    "rtdbd connector: retry %s failed: %s\n", c->peers[i].addr, info);
             vsoa_client_close(cli);
             continue;
         }
@@ -490,7 +493,8 @@ void rtdbd_connector_retry_once(rtdbd_connector_t *c, uint64_t interval_ns)
         memset(&c->peer_state[i], 0, sizeof(c->peer_state[i]));
         (void)connector_send_hello(c, i, c->token, c->service_id);
         c->last_hello_ns[i] = connector_now_ns();
-        fprintf(stderr, "rtdbd connector: retry %s OK\n", c->peers[i].addr);
+        irt_logbuf_emit_global(RTDBD_LOG_INFO,
+                "rtdbd connector: retry %s OK\n", c->peers[i].addr);
     }
 }
 
@@ -578,6 +582,19 @@ typedef struct {
 } apply_slot_t;
 
 static apply_slot_t g_apply_slots[1];
+
+/* issue #42：运行时 stop/start 复位拉取在途/重组全局态（单线程调用）。 */
+void rtdbd_connector_reset_state(void)
+{
+#ifdef INDURTDB_ENABLE_VSOA
+    g_pull_apply_fn = NULL;
+    g_pull_apply_ctx = NULL;
+    g_pull_start_ns = 0u;
+    g_pull_last_progress_ns = 0u;
+    connector_pull_reset();
+#endif
+    memset(g_apply_slots, 0, sizeof(g_apply_slots));
+}
 
 bool rtdbd_connector_apply_absorb(uint64_t epoch, const char *node_id,
                                   uint32_t total_pages, uint32_t page_index,

@@ -9,6 +9,7 @@
 
 #include "cluster/rtdbd_epoch.h"
 #include "vsoa/vsoa_sync_protocol.h" /* issue #34：页/点上限（LWW 跳过位图容量） */
+#include "rtdbd_sink.h" /* issue #42：apply 成功出口变更 sink */
 
 /* issue #34 点级 LWW：入站时间戳旧于本地值的点跳过。位图按快照上限分配
  * （512×512 点 = 32KB），单线程 apply（g_applying 已互斥）无需加锁。 */
@@ -41,6 +42,14 @@ void rtdbd_snapshot_apply_reset_for_test(void)
 #ifdef S5E_APPLY_HOOK
     g_hook = NULL;
 #endif
+}
+
+/* issue #42：运行时 stop/start 复位（含 LWW 跳过位图与计数）。 */
+void rtdbd_snapshot_apply_reset(void)
+{
+    rtdbd_snapshot_apply_reset_for_test();
+    g_last_skipped = 0u;
+    memset(g_lww_skip, 0, sizeof(g_lww_skip));
 }
 
 uint32_t rtdbd_snapshot_apply_last_skipped(void)
@@ -100,6 +109,20 @@ bool rtdbd_snapshot_apply(indurtdb_t *h, const uint32_t *point_ids,
                 ++bad;
             } else {
                 ++done;
+                if (rtdbd_sink_active()) {
+                    indurtdb_point_t after;
+                    if (indurtdb_h_read_point(h, point_ids[i], &after) == 0) {
+                        rtdbd_embed_change_t ev;
+                        memset(&ev, 0, sizeof(ev));
+                        ev.point_id     = point_ids[i];
+                        ev.type         = after.type;
+                        ev.quality      = after.quality;
+                        memcpy(&ev.value_bits, &after.value, sizeof(ev.value_bits));
+                        ev.timestamp_ns = after.timestamp_ns;
+                        ev.source_ts_ns = after.source_timestamp_ns;
+                        rtdbd_sink_emit(&ev);
+                    }
+                }
             }
         }
 #ifdef S5E_APPLY_HOOK

@@ -138,9 +138,16 @@ int irt_shm_init(irt_shm_t* s, const char* instance_id,
 
         /* ---- v3.1 崩溃恢复 ---- */
 
-        /* 1. 检查原 owner 是否已死亡, 若死亡则接管所有权 */
+        /* 1. 检查原 owner 是否已死亡, 若死亡则接管所有权。
+         * issue #42：显式 detach 保段（IRT_HDR_FLAG_DETACHED）的段由下次 attach
+         * 直接接管并清位（迁移段/普通 owner_pid=0 段不触发接管，保持旧语义）。 */
         int32_t stored_pid = hdr->owner_pid;
-        if (stored_pid > 0 && stored_pid != (int32_t)getpid()) {
+        if (hdr->flags & IRT_HDR_FLAG_DETACHED) {
+            irt_shm_os_claim_ownership(&s->os);
+            hdr->owner_pid = (int32_t)getpid();
+            hdr->flags &= ~IRT_HDR_FLAG_DETACHED;
+            (void)irt_header_seal(hdr);
+        } else if (stored_pid > 0 && stored_pid != (int32_t)getpid()) {
             /* kill(pid, 0) 检查进程是否存在 (不发送信号).
              * ESRCH: 进程不存在 → 确认已死亡 → 可安全接管 */
             if (kill((pid_t)stored_pid, 0) != 0) {

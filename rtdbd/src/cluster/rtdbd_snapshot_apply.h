@@ -46,6 +46,9 @@ void rtdbd_snapshot_apply_set_hook(void (*hook)(uint32_t step));
 /** 仅供单测：重置 applying 状态。 */
 void rtdbd_snapshot_apply_reset_for_test(void);
 
+/** issue #42：运行时 stop/start 复位（applying + skipped + LWW 位图）。 */
+void rtdbd_snapshot_apply_reset(void);
+
 #ifdef __cplusplus
 }
 #endif

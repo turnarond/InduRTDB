@@ -169,6 +169,17 @@ void rtdbd_stats_mark_start(void)
     g_start_ns = now_ns();
 }
 
+void rtdbd_stats_reset(void)
+{
+    memset(&g_stats, 0, sizeof(g_stats));
+    memset(&g_sync_stats, 0, sizeof(g_sync_stats));
+    memset(&g_snapshot_stats, 0, sizeof(g_snapshot_stats));
+    memset(&g_notify_stats, 0, sizeof(g_notify_stats));
+    memset(&g_defer_stats, 0, sizeof(g_defer_stats));
+    g_start_ns = 0u;
+    g_last_err_ns = 0u;
+}
+
 /* 依据「最近窗口内是否有错误」分类健康，可自愈：
  *   - 最近 DEGRADED_WINDOW_NS 内出现过错误类事件 → DEGRADED；
  *   - 窗口内无新错误 → 自动回落到 OK。

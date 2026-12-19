@@ -82,7 +82,8 @@ endif()
 # S1：全局 epoch + digest 纯函数单测（GLOB 已生成 target，此处接实现源文件）。
 if(TARGET test_c_epoch)
     target_sources(test_c_epoch PRIVATE
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
     target_include_directories(test_c_epoch PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/include ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
@@ -115,7 +116,9 @@ if(TARGET test_c_snapshot_apply)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_snapshot_apply.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_digest.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
     target_include_directories(test_c_snapshot_apply PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
         ${PROJECT_SOURCE_DIR}/rtdbd/src)
@@ -159,9 +162,28 @@ endif()
 if(TARGET test_c_sync_watermark)
     target_sources(test_c_sync_watermark PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
     target_include_directories(test_c_sync_watermark PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+endif()
+
+# issue #42：运行日志外部 sink（实例 sink + 进程级全局 sink）。
+if(TARGET test_c_logbuf)
+    target_sources(test_c_logbuf PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+    target_include_directories(test_c_logbuf PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+endif()
+
+# issue #42：`sync:` YAML 段解析（rtdbd_conf 纯叶子模块）。
+if(TARGET test_c_rtdbd_conf)
+    target_sources(test_c_rtdbd_conf PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c)
+    target_include_directories(test_c_rtdbd_conf PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/include
         ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
 
@@ -200,6 +222,7 @@ if(TARGET test_c_dispatch)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
     target_include_directories(test_c_dispatch PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/include
