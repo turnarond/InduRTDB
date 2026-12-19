@@ -285,7 +285,9 @@ typedef struct {
 
 /* 打开/创建一个实例。成功返回 0 并把实例写入 *out;
  * 参数非法 INDURTDB_ERR_ARG; 实例槽位耗尽 INDURTDB_ERR_FULL。
- * 同 instance_id 跨进程仍共享同一段 (与 v1 行为一致)。 */
+ * 同 instance_id 跨进程仍共享同一段 (与 v1 行为一致)。
+ * attach 既有段时请求 max_points 必须与段内记录严格相等，否则 fail-closed
+ * 返回 INDURTDB_ERR_ARG 并保留既有段（不按小尺寸重映射、不隐藏旧点）。 */
 int indurtdb_h_open(indurtdb_t** out, const char* instance_id,
                     const indurtdb_cfg_t* cfg);
 /* 关闭实例 (进程本地 detach; owner 进程负责 shm_unlink)。

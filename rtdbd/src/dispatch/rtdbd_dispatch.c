@@ -7,12 +7,18 @@
  */
 #include "rtdbd_dispatch.h"
 
+#include <rtdbd/rtdbd_embed.h>
+
 #include "stats.h" /* g_stats（进程内共享统计，非传输） */
 #include "cluster/rtdbd_epoch.h" /* 本地写推进 epoch（成功出口唯一挂点） */
 #include "rtdbd_sink.h" /* issue #42：写成功变更 sink */
 
 #include <string.h>
 #include <time.h>
+
+RTDBD_STATIC_ASSERT(sizeof(((rtdbd_dispatch_write_req_t*)0)->value_str) ==
+                        RTDBD_EMBED_VALUE_STR_MAX,
+                    "dispatch write value_str must match RTDBD_EMBED_VALUE_STR_MAX");
 
 uint16_t rtdbd_st_to_vsoa_status(uint8_t st) {
     /* doc 13 §7.2：rtdbd status 用 0x80 + RTDBD_ST_*，7 个状态码无损映射。
@@ -73,7 +79,8 @@ const char *rtdbd_url_from_opcode(uint16_t opcode) {
 }
 
 /* 写入点位（自 rtdbd.c 的 do_write 搬迁）：量程位计算 + 一次性落值。
- * 纯逻辑，不含传输依赖。返回 0 成功；-99 表示请求不支持（→ BAD_REQUEST）。 */
+ * 纯逻辑，不含传输依赖。legacy 模式拒绝 STRING（8B 负载限制），host 模式支持
+ * STRING 并按已注册点类型/长度校验；两者共享 policy/分区/EURange/epoch/sink。 */
 static uint64_t realtime_now_ns(void)
 {
     struct timespec ts;
@@ -81,34 +88,127 @@ static uint64_t realtime_now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-static int dispatch_do_write(indurtdb_t *h, const rtdbd_write_req_t *w,
-                             indurtdb_meta_t *meta, bool normalize_source_ts)
+static uint8_t dispatch_write_core(indurtdb_t *h, const irt_policy_t *policy,
+                                   const rtdbd_conf_t *conf,
+                                   const rtdbd_dispatch_write_req_t *w,
+                                   uint32_t uid, uint32_t partition,
+                                   bool host_mode,
+                                   indurtdb_meta_t *out_meta,
+                                   rtdbd_dispatch_write_result_t *out_res)
 {
-    memset(meta, 0, sizeof(*meta));
+    if (out_meta) memset(out_meta, 0, sizeof(*out_meta));
+    if (out_res) memset(out_res, 0, sizeof(*out_res));
+    if (!h || !policy || !conf || !w) {
+        return RTDBD_DISPATCH_WR_BAD_REQUEST;
+    }
 
-    /* 不支持的类型（STRING 受 8B 负载限制等）→ BAD_REQUEST */
-    if (w->type == RTDBD_TYPE_STRING || w->type > RTDBD_TYPE_FLOAT) {
-        return -99;
+    /* 鉴权：deny by default，与 UDS 侧**同一函数**、同一顺序（§8.3-4）。 */
+    if (!irt_policy_allows(policy, uid, partition, w->point_id)) {
+        g_stats.write_rejected++;
+        rtdbd_stats_note_error();
+        return RTDBD_DISPATCH_WR_DENIED;
+    }
+    if (!rtdbd_conf_partition_allowed(conf, partition)) {
+        g_stats.write_rejected++;
+        rtdbd_stats_note_error();
+        return RTDBD_DISPATCH_WR_DENIED;
+    }
+
+    /* 不支持的类型（legacy STRING 受 8B 负载限制；未知类型两者皆拒） */
+    if (w->type > RTDBD_TYPE_FLOAT ||
+        (!host_mode && w->type == RTDBD_TYPE_STRING)) {
+        return RTDBD_DISPATCH_WR_BAD_REQUEST;
+    }
+
+    if (host_mode) {
+        indurtdb_point_t before;
+        if (indurtdb_h_read_point(h, w->point_id, &before) != 0) {
+            return RTDBD_DISPATCH_WR_NOT_FOUND;
+        }
+        if (before.name[0] == '\0') {
+            return RTDBD_DISPATCH_WR_UNREGISTERED;
+        }
+        if (w->type != before.type) {
+            g_stats.write_error++;
+            rtdbd_stats_note_error();
+            return RTDBD_DISPATCH_WR_TYPE_MISMATCH;
+        }
+        if (w->type == RTDBD_TYPE_STRING &&
+            strnlen(w->value_str, RTDBD_EMBED_VALUE_STR_MAX) >=
+                RTDBD_EMBED_VALUE_STR_MAX) {
+            g_stats.write_error++;
+            rtdbd_stats_note_error();
+            return RTDBD_DISPATCH_WR_STRING_TOO_LONG;
+        }
     }
 
     /* 取该点 meta（rtdbd 作为写权威，读 meta 属合理开销；核心热路径零 meta 读不变式保持） */
+    indurtdb_meta_t meta;
+    memset(&meta, 0, sizeof(meta));
     uint8_t lim = INDURTDB_LIMIT_NONE;
-    if (indurtdb_h_get_meta(h, w->point_id, meta) == 0) {
-        double v = indurtdb_value_to_double(w->type, &w->value_bits);
-        lim = indurtdb_eurange_limit(!!(meta->flags & INDURTDB_META_FLAG_EUR),
-                                     meta->eur_min, meta->eur_max, v);
+    if (indurtdb_h_get_meta(h, w->point_id, &meta) == 0) {
+        if (w->type != RTDBD_TYPE_STRING) {
+            double v = indurtdb_value_to_double(w->type, &w->value_bits);
+            lim = indurtdb_eurange_limit(!!(meta.flags & INDURTDB_META_FLAG_EUR),
+                                         meta.eur_min, meta.eur_max, v);
+        }
     }
+    if (out_meta) *out_meta = meta;
 
     /* issue #42：可选 0 采集时刻归一化（默认关闭保持既有契约）。 */
-    rtdbd_write_req_t w2 = *w;
-    if (normalize_source_ts && w2.source_ts_ns == 0u) {
-        w2.source_ts_ns = realtime_now_ns();
+    uint64_t eff_src = w->source_ts_ns;
+    if (conf->normalize_source_ts && eff_src == 0u) {
+        eff_src = realtime_now_ns();
     }
 
     /* 一次性落值 + 量程位（quality 基础码恒为 GOOD） */
     uint8_t quality = INDURTDB_QUALITY_MAKE(INDURTDB_QUALITY_GOOD, lim);
-    return indurtdb_h_write_quality_ts(h, w2.point_id, w2.type, &w2.value_bits,
-                                       w2.source_ts_ns, quality);
+    const void *val_ptr = (w->type == RTDBD_TYPE_STRING)
+                              ? (const void *)w->value_str
+                              : (const void *)&w->value_bits;
+    int rc = indurtdb_h_write_quality_ts(h, w->point_id, w->type, val_ptr,
+                                         eff_src, quality);
+    if (rc != 0) {
+        if (!host_mode) {
+            g_stats.write_error++;
+            rtdbd_stats_note_error();
+            return RTDBD_DISPATCH_WR_INTERNAL;
+        }
+        uint8_t st;
+        if (rc == INDURTDB_ERR_READ_ONLY)      st = RTDBD_DISPATCH_WR_READ_ONLY;
+        else if (rc == INDURTDB_ERR_BUSY)      st = RTDBD_DISPATCH_WR_BUSY;
+        else if (rc == INDURTDB_ERR_ARG)       st = RTDBD_DISPATCH_WR_BAD_REQUEST;
+        else                                   st = RTDBD_DISPATCH_WR_INTERNAL;
+        g_stats.write_error++;
+        rtdbd_stats_note_error();
+        return st;
+    }
+
+    g_stats.n_writes++;
+    /* 本地写推进 epoch（F3b 收敛）：仅成功出口推进；同步 apply 直调库不经此、
+     * config 加载直写 shm 不经此——两者不污染本机 epoch。进程级单调、不落盘。 */
+    (void)rtdbd_epoch_next();
+    /* issue #42/#44：可注入变更 sink（写权威唯一成功出口，覆盖 UDS/VSOA/batch/宿主）。 */
+    if (rtdbd_sink_active()) {
+        rtdbd_sink_emit_point(h, w->point_id, RTDBD_EMBED_CHANGE_SRC_DISPATCH);
+    }
+
+    if (out_res) {
+        out_res->status = RTDBD_DISPATCH_WR_OK;
+        out_res->effective_source_ts_ns = eff_src;
+        out_res->effective_type = w->type;
+        out_res->quality = quality;
+        if (host_mode) {
+            indurtdb_point_t after;
+            if (indurtdb_h_read_point(h, w->point_id, &after) == 0) {
+                out_res->effective_type = after.type;
+                out_res->quality = after.quality;
+                out_res->timestamp_ns = after.timestamp_ns;
+            }
+        }
+    }
+    /* 审计与变更通知由前端负责（传输特有副作用），见 dispatch.h 的拆分表。 */
+    return RTDBD_DISPATCH_WR_OK;
 }
 
 uint16_t rtdbd_dispatch_write(indurtdb_t *h, const irt_policy_t *policy,
@@ -117,59 +217,37 @@ uint16_t rtdbd_dispatch_write(indurtdb_t *h, const irt_policy_t *policy,
                                uint32_t uid, uint32_t partition,
                                indurtdb_meta_t *out_meta)
 {
-    indurtdb_meta_t local_meta;
-    if (!out_meta) {
-        out_meta = &local_meta;
-    }
-    memset(out_meta, 0, sizeof(*out_meta));
-
     if (!h || !policy || !conf || !w) {
+        if (out_meta) memset(out_meta, 0, sizeof(*out_meta));
         return RTDBD_ST_BAD_REQUEST;
     }
+    rtdbd_dispatch_write_req_t rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.point_id     = w->point_id;
+    rq.type         = w->type;
+    rq.value_bits   = w->value_bits;
+    rq.source_ts_ns = w->source_ts_ns;
 
-    /* 鉴权：deny by default，与 UDS 侧**同一函数**、同一顺序（§8.3-4）。 */
-    if (!irt_policy_allows(policy, uid, partition, w->point_id)) {
-        g_stats.write_rejected++;
-        rtdbd_stats_note_error();
-        return RTDBD_ST_DENIED;
+    uint8_t st = dispatch_write_core(h, policy, conf, &rq, uid, partition, false,
+                                     out_meta, NULL);
+    switch (st) {
+        case RTDBD_DISPATCH_WR_OK:          return RTDBD_ST_OK;
+        case RTDBD_DISPATCH_WR_DENIED:      return RTDBD_ST_DENIED;
+        case RTDBD_DISPATCH_WR_BAD_REQUEST: return RTDBD_ST_BAD_REQUEST;
+        default:                            return RTDBD_ST_INTERNAL;
     }
-    if (!rtdbd_conf_partition_allowed(conf, partition)) {
-        g_stats.write_rejected++;
-        rtdbd_stats_note_error();
-        return RTDBD_ST_DENIED;
-    }
+}
 
-    int rc = dispatch_do_write(h, w, out_meta, conf->normalize_source_ts != 0u);
-    if (rc == -99) {
-        return RTDBD_ST_BAD_REQUEST;
-    }
-    if (rc != 0) {
-        g_stats.write_error++;
-        rtdbd_stats_note_error();
-        return RTDBD_ST_INTERNAL;
-    }
-
-    g_stats.n_writes++;
-    /* 本地写推进 epoch（F3b 收敛）：仅成功出口推进；同步 apply 直调库不经此、
-     * config 加载直写 shm 不经此——两者不污染本机 epoch。进程级单调、不落盘。 */
-    (void)rtdbd_epoch_next();
-    /* issue #42：可注入变更 sink（写权威唯一成功出口，覆盖 UDS/VSOA/batch）。 */
-    if (rtdbd_sink_active()) {
-        indurtdb_point_t pt;
-        if (indurtdb_h_read_point(h, w->point_id, &pt) == 0) {
-            rtdbd_embed_change_t ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.point_id      = w->point_id;
-            ev.type          = pt.type;
-            ev.quality       = pt.quality;
-            memcpy(&ev.value_bits, &pt.value, sizeof(ev.value_bits));
-            ev.timestamp_ns  = pt.timestamp_ns;
-            ev.source_ts_ns  = pt.source_timestamp_ns;
-            rtdbd_sink_emit(&ev);
-        }
-    }
-    /* 审计与变更通知由前端负责（传输特有副作用），见 dispatch.h 的拆分表。 */
-    return RTDBD_ST_OK;
+uint8_t rtdbd_dispatch_write_ex(indurtdb_t *h, const irt_policy_t *policy,
+                                const rtdbd_conf_t *conf,
+                                const rtdbd_dispatch_write_req_t *w,
+                                uint32_t uid, uint32_t partition,
+                                indurtdb_meta_t *out_meta,
+                                rtdbd_dispatch_write_result_t *out_res)
+{
+    if (!out_res) return RTDBD_DISPATCH_WR_BAD_REQUEST;
+    return dispatch_write_core(h, policy, conf, w, uid, partition, true,
+                               out_meta, out_res);
 }
 
 uint16_t rtdbd_dispatch_subscribe_authz(indurtdb_t *h, const irt_policy_t *policy,
@@ -447,6 +525,58 @@ uint16_t rtdbd_dispatch_list_snapshot(indurtdb_t *h, const rtdbd_conf_t *conf,
         n++;
     }
     *out_len = (size_t)n * sizeof(rtdbd_point_info_t);
+    return RTDBD_ST_OK;
+}
+
+uint16_t rtdbd_dispatch_list_page(indurtdb_t *h, const rtdbd_conf_t *conf,
+                                  uint32_t partition, uint32_t offset,
+                                  uint32_t max_points, rtdbd_point_info_t *out,
+                                  uint32_t cap, uint32_t *out_count,
+                                  uint32_t *next_offset)
+{
+    if (!h || !conf || !out || !out_count || !next_offset || cap == 0u) {
+        return RTDBD_ST_BAD_REQUEST;
+    }
+    *out_count = 0u;
+    *next_offset = max_points;
+    /* 白名单 fail-closed：非法具体分区 ⇒ OK + 空结果；ALL 哨兵不过滤。 */
+    if (partition != RTDBD_PARTITION_ALL &&
+        !rtdbd_conf_partition_allowed(conf, partition)) {
+        return RTDBD_ST_OK;
+    }
+    if (offset >= max_points) return RTDBD_ST_OK;
+
+    uint32_t n = 0u;
+    uint32_t id = offset;
+    for (; id < max_points && n < cap; ++id) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(h, id, &pt) != 0) continue;
+        if (pt.name[0] == '\0') continue;
+        if (partition != RTDBD_PARTITION_ALL && pt.partition != partition) continue;
+        rtdbd_point_info_t e;
+        memset(&e, 0, sizeof(e));
+        e.point_id  = id;
+        e.type      = pt.type;
+        e.access    = pt.access;
+        e.partition = pt.partition;
+        memcpy(e.name, pt.name, sizeof(e.name) - 1u);
+        out[n] = e;
+        n++;
+    }
+    *out_count = n;
+    /* 页满时向后探测下一个命名点，使 next_offset 精确指向下一项或 max_points。 */
+    uint32_t next = max_points;
+    while (id < max_points) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(h, id, &pt) == 0 &&
+            pt.name[0] != '\0' &&
+            (partition == RTDBD_PARTITION_ALL || pt.partition == partition)) {
+            next = id;
+            break;
+        }
+        ++id;
+    }
+    *next_offset = next;
     return RTDBD_ST_OK;
 }
 

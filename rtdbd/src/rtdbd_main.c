@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -37,7 +38,9 @@
 static volatile sig_atomic_t g_stop = 0;
 static volatile sig_atomic_t g_dump_stats = 0;
 
+#ifdef INDURTDB_OS_LINUX
 static irt_logbuf_t g_cli_logbuf;
+#endif
 
 static void on_signal(int sig)
 {
@@ -472,6 +475,10 @@ int main(int argc, char** argv)
     if (supervise) {
         return supervise_loop(argc, argv, pidfile, cfg.socket_path);
     }
+#else
+    /* SylixOS 无 fork/supervisor 实现：CLI 仍解析 -S/-P，但不派生 worker。 */
+    (void)supervise;
+    (void)pidfile;
 #endif
 
     signal(SIGPIPE, SIG_IGN);

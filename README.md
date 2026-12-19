@@ -105,13 +105,19 @@ systemd 部署需配套 `RestartPreventExitStatus=2 4`。
 - `kill -USR1 <pid>`：把运行统计写入 `--stats-file`（默认 `/tmp/rtdbd.stats`）。
 - 运行日志：`RTDBD_OP_GET_LOG`（128 条定长环形缓冲）。
 
-### 嵌入运行时（issue #42）
+### 嵌入运行时（issue #42 / #44）
 
 同一份 rtdbd 运行时拆为静态库 `rtdbd_embed`（`InduRTDB::rtdbd_embed`）与薄 CLI `rtdbd`：
 宿主可链接 `<rtdbd/rtdbd_embed.h>`，用 `rtdbd_embed_start/poll/stop(keep_shm)/destroy`
 在进程内承载 UDS/VSOA 写权威、策略、变更 sink 与日志 sink，也可继续独立运行 `rtdbd`。
-公开头新增 v2 保段 API `indurtdb_h_detach()`（API 118 = 62 + 56）。详见
-[`docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md`](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md)。
+公开头新增 v2 保段 API `indurtdb_h_detach()`（API 118 = 62 + 56）。
+
+issue #44 起公共头（ABI v2）进一步提供宿主数据面：`rtdbd_embed_prepare/start_prepared`
+两阶段生命周期、`rtdbd_embed_dispatch_write`（含 STRING/逐项错误/uid+partition 策略）、
+`read/batch_read/list/get_meta/find_by_name`、程序化目录 `catalog_scan/validate/register`
+（预启动旧段全量校验、零副作用批量注册）、跨线程 `wakeup`、`RTDBD_EMBED_ABI_VERSION/`
+`RTDBD_EMBED_CAP_*`/`rtdbd_embed_capabilities()`，以及 change 事件 v2（string/source）。
+详见 [`docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md`](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md)。
 
 ### 背压
 

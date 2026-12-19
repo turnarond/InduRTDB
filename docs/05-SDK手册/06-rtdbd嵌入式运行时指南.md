@@ -1,13 +1,18 @@
-# rtdbd 嵌入式运行时指南（issue #42）
+# rtdbd 嵌入式运行时指南（issue #42 + #44）
 
-> 适用版本：3.12.1（`rtdbd_embed` 静态库 / `<rtdbd/rtdbd_embed.h>`）。
+> 适用版本：3.12.1（`rtdbd_embed` 静态库 / `<rtdbd/rtdbd_embed.h>`，公共头 ABI
+> `RTDBD_EMBED_ABI_VERSION = 2`）。
 > 同一份 rtdbd 运行时支持两种形态：
 > 1. **独立进程**：`rtdbd` 可执行文件（CLI 解析、supervisor、进程信号、退出码映射）；
-> 2. **嵌入宿主**：宿主进程链接 `rtdbd_embed`，按 `cfg_init → start → 循环 poll → stop → destroy`
+> 2. **嵌入宿主**：宿主进程链接 `rtdbd_embed`，按
+>    `cfg_init → start → 循环 poll → stop → destroy` 或两阶段
+>    `cfg_init → prepare →（catalog_scan/validate/register）→ start_prepared → 循环 poll → stop → destroy`
 >    在进程内承载 dispatch 写权威、policy、UDS 兼容面与可选 VSOA/集群同步面。
 >
 > 两种形态共用同一运行时实现，协议 v3、UDS opcode、共享内存段版本 3 / `indurtdb_point_t`
 > 128B 均未改变；独立 `rtdbd` 的既有命令行、退出码与行为保持兼容。
+> issue #44 在公共头上新增宿主数据面（dispatch 写/读/列/元数据/查名）、程序化点表注册与
+> 预启动旧段目录校验、跨线程 `wakeup`、能力/版本内省，以及 change 事件 v2（string + 来源）。
 
 ---
 
@@ -72,8 +77,9 @@ int main(void)
 `poll(timeout_ms)`：
 - `timeout_ms >= 0`：本次等待超时（毫秒）；`0` 表示只做一次非阻塞轮询；
 - `timeout_ms < 0`：使用内部默认（UDS/主循环 500ms；仅同步拉取场景 5ms）；
-- 返回值：`RTDBD_EMBED_OK` 正常；`RTDBD_EMBED_ERR_ARG` 句柄无效/状态错误；
-  `RTDBD_EMBED_ERR_IO` poll 失败等。
+- 返回值：`RTDBD_EMBED_OK` 正常；`RTDBD_EMBED_ERR_ARG` 句柄无效/已停止；
+  `RTDBD_EMBED_ERR_STATE` 处于 prepared（尚未 `start_prepared`）；`RTDBD_EMBED_ERR_IO` poll 失败等；
+- 可从其它线程调用 `rtdbd_embed_wakeup(rt)` 提前打断当前阻塞（见 §7.4）。
 
 ### 独立进程形态
 
@@ -137,13 +143,20 @@ sync:
 | 函数 | 说明 |
 |---|---|
 | `void rtdbd_embed_cfg_init(rtdbd_embed_cfg_t *cfg)` | 填充默认配置 |
-| `int rtdbd_embed_start(const rtdbd_embed_cfg_t *cfg, rtdbd_runtime_t **out)` | 启动运行时；失败返回错误码且 `*out = NULL`。内部深拷贝 cfg 字符串，调用返回后可释放 cfg 及其字符串 |
-| `int rtdbd_embed_poll(rtdbd_runtime_t *rt, int timeout_ms)` | 驱动一轮事件循环 |
-| `int rtdbd_embed_stop(rtdbd_runtime_t *rt, bool keep_shm)` | 优雅停止；幂等。`keep_shm=true` 保段（`indurtdb_h_detach`），`false` 关闭并删除自身拥有的段 |
-| `void rtdbd_embed_destroy(rtdbd_runtime_t *rt)` | 释放运行时对象；若仍在运行则先 `stop(rt, false)` |
-| `int rtdbd_embed_health(const rtdbd_runtime_t *rt, rtdbd_health_t *out)` | 填充 72B 健康快照（规则与 `RTDBD_OP_HEALTH` 一致） |
-| `int rtdbd_embed_dump_stats(rtdbd_runtime_t *rt, const char *path)` | 将运行统计写入 `path`（`NULL` 用 `cfg.stats_file`），替代 CLI SIGUSR1 |
-| `const char *rtdbd_embed_strerror(int status)` | 结构化返回码的可读说明 |
+| `int rtdbd_embed_prepare(const rtdbd_embed_cfg_t *cfg, rtdbd_runtime_t **out)` | 两阶段第一阶段：配置/策略/容量/peers 校验 + 打开/创建 SHM + epoch 恢复，进入 prepared；不启动前端/连接池/sync，不加载 YAML points/delta |
+| `int rtdbd_embed_start_prepared(rtdbd_runtime_t *rt)` | 两阶段第二阶段：加载 YAML points/delta、配置校验/自检、启动 UDS/VSOA/连接池/定时器/唤醒管道，进入 running |
+| `int rtdbd_embed_start(const rtdbd_embed_cfg_t *cfg, rtdbd_runtime_t **out)` | 兼容入口，等价 `prepare + start_prepared`；失败返回错误码且 `*out = NULL`。内部深拷贝 cfg 字符串，调用返回后可释放 cfg 及其字符串 |
+| `int rtdbd_embed_poll(rtdbd_runtime_t *rt, int timeout_ms)` | 驱动一轮事件循环（仅 running） |
+| `int rtdbd_embed_wakeup(rtdbd_runtime_t *rt)` | 任意线程唤醒阻塞的 `poll`（running 有效；与 stop/destroy 竞态语义见 §7.4） |
+| `int rtdbd_embed_stop(rtdbd_runtime_t *rt, bool keep_shm)` | 优雅停止；幂等；支持 prepared/running。`keep_shm=true` 保段（`indurtdb_h_detach`），`false` 关闭并删除自身拥有的段 |
+| `void rtdbd_embed_destroy(rtdbd_runtime_t *rt)` | 释放运行时对象；running 时先 `stop(rt, false)`；prepared 时若挂接既有段则保段（detach），新段则清理 |
+| `int rtdbd_embed_health(const rtdbd_runtime_t *rt, rtdbd_health_t *out)` | 填充 72B 健康快照（仅 running；规则与 `RTDBD_OP_HEALTH` 一致） |
+| `int rtdbd_embed_dump_stats(rtdbd_runtime_t *rt, const char *path)` | 将运行统计写入 `path`（`NULL` 用 `cfg.stats_file`），替代 CLI SIGUSR1（仅 running） |
+| `const char *rtdbd_embed_strerror(int status)` | 生命周期/错误码的可读说明 |
+| `const char *rtdbd_embed_result_strerror(int result)` | 数据面/目录逐项结果码的可读说明 |
+| `uint64_t rtdbd_embed_capabilities(const rtdbd_runtime_t *rt)` | 返回 `RTDBD_EMBED_CAP_*` 编译期能力位集合（`rt` 可为 NULL） |
+| 宿主数据面 API | `rtdbd_embed_dispatch_write/read/batch_read/list/get_meta/find_by_name`（见 §7） |
+| 目录 API | `rtdbd_embed_catalog_scan/validate/register`（见 §7.3） |
 
 ### 4.2 返回码（`rtdbd_embed_status_t`）
 
@@ -154,9 +167,15 @@ sync:
 | `RTDBD_EMBED_ERR_CONFIG` | 2 | 配置/策略/peer 文件校验失败 | 2 |
 | `RTDBD_EMBED_ERR_SHM` | 3 | 共享内存打开/初始化失败 | 3 |
 | `RTDBD_EMBED_ERR_SELFCHECK` | 4 | 段头自检失败 | 4 |
-| `RTDBD_EMBED_ERR_ARG` | 5 | 参数非法（空 cfg/实例名/端口范围/显式无效 self_addr/无效 vsoa_bind/未编译 VSOA 却请求；对已停止句柄调用 poll/health/dump_stats） | 1 |
-| `RTDBD_EMBED_ERR_STATE` | 6 | 生命周期状态非法（如重复 start）/跨线程违约 | 1 |
-| `RTDBD_EMBED_ERR_IO` | 7 | stats dump 文件写入失败等 | 1 |
+| `RTDBD_EMBED_ERR_ARG` | 5 | 参数非法（空 cfg/实例名/端口范围/显式无效 self_addr/无效 vsoa_bind/未编译 VSOA 却请求；对已停止句柄调用 poll/health/dump_stats；空/错误句柄调用 wakeup） | 1 |
+| `RTDBD_EMBED_ERR_STATE` | 6 | 生命周期状态非法（如重复 start、prepared 状态调用 poll/health/dump_stats/wakeup、运行未启动/已停止时调用 wakeup）/跨线程违约 | 1 |
+| `RTDBD_EMBED_ERR_IO` | 7 | stats dump 文件写入失败、wakeup 写管道失败等 | 1 |
+
+**数据面/目录结果码**（`rtdbd_embed_result_t`，通过 `int` 返回或写入逐项 `status`）：
+`OK=0`、`NOT_FOUND=1`、`DENIED=2`、`READ_ONLY=3`、`TYPE_MISMATCH=4`、`INVALID_ARG=5`、
+`BUSY=6`、`INTERNAL=7`、`NOT_READY=8`、`STRING_TOO_LONG=9`、`BUFFER_TOO_SMALL=10`、
+`UNREGISTERED=11`、`FULL=12`、`DUPLICATE=13`、`UNSUPPORTED=14`、`STATE=15`。
+它们与生命周期 `rtdbd_embed_status_t` 分属两个枚举，按 API 上下文解释。
 
 ### 4.3 停止 / 保段与重启
 
@@ -169,10 +188,49 @@ sync:
 - `rtdbd_embed_stop(rt, false)`：若本运行时是 owner，关闭时删除段；非 owner 只解除映射。
 - 启动失败路径同样保留既有段（与 CLI fail-fast 退出码 2/4 保段一致）。
 - 启动时若检测到遗留奇数 `write_seq`，由既有 shm 逻辑推进为偶数后再使用。
-- `stop` 幂等：已停止句柄再次 `stop` 返回 `RTDBD_EMBED_OK`；其它 API 对已停止句柄返回
-  `RTDBD_EMBED_ERR_ARG`。
+- `stop` 幂等：已停止句柄再次 `stop` 返回 `RTDBD_EMBED_OK`；生命周期间接 API（poll/health/
+  dump_stats）对已停止句柄返回 `RTDBD_EMBED_ERR_ARG`，数据面/目录 API 返回
+  `RTDBD_EMBED_RESULT_NOT_READY`，`wakeup` 对空/错误句柄返回 `ERR_ARG`，对 prepared/已停止
+  句柄返回 `ERR_STATE`。
+- **两阶段生命周期（issue #44）**：`prepare` 成功进入 prepared 状态（`poll/health/dump_stats`
+  返回 `ERR_STATE`，数据面只读与目录 scan/validate/register 可用，dispatch 写返回
+  `RTDBD_EMBED_RESULT_NOT_READY`）；`start_prepared` 成功进入 running 并失效 prepared。
+  失败路径保留既有 shm 段；句柄需重新 `prepare`。`destroy` 在 prepared 状态对既有旧段
+  按 `keep_shm=true` 保段，对新段清理。
 - `indurtdb_h_detach(indurtdb_t *h)` 是 v2 公共 API（见 `03-C-API参考手册`），v1
   `indurtdb_detach()` 委托之；公开 API 计数为 118 = 62 + 56。
+
+### 4.4 两阶段生命周期（prepare → 目录校验/注册 → start_prepared）
+
+状态机：`idle → prepared → running → stopped`（失败清理回 idle/不可用句柄）。
+
+1. **`rtdbd_embed_prepare(cfg, &rt)`**：完成配置/YAML 顶层键（容量/分区/`sync:`）/policy/peers/
+   容量校验，打开或创建共享内存段并恢复 epoch sidecar；**不**绑定 UDS/VSOA、不启动
+   connector/sync、不加载 YAML `points:`/delta、不分配连接池与唤醒管道，进入 **prepared**。
+   prepared 状态允许 `catalog_scan/validate/register` 与只读数据面（read/list/get_meta/
+   find_by_name）；`poll/health/dump_stats/wakeup` 返回 `ERR_STATE`，dispatch 写返回
+   `RTDBD_EMBED_RESULT_NOT_READY`。
+2. **目录校验/注册**：宿主可先 `catalog_scan` 枚举旧段全部命名点，再用
+   `catalog_validate` 与期望目录全量比对；确认后调用 `catalog_register` 批量注册新点。
+3. **`rtdbd_embed_start_prepared(rt)`**：才执行 YAML `points:` 加载、delta 回放/启用、
+   配置校验与自检，随后启动 UDS/VSOA 前端、连接池、定时器与 wakeup 管道，进入 **running**。
+   失败路径清理并保留既有 shm 段，句柄不可继续使用。
+4. `rtdbd_embed_start(cfg, &rt)` 等价于 `prepare + start_prepared`，保持 #43 调用兼容。
+
+顺序与边界：
+- **owner/attach/detach 顺序**：`prepare` 内部经 `indurtdb_h_open` 竞争/接管 owner；保段
+  `stop(rt, true)` 走 `indurtdb_h_detach` 并置段头 `DETACHED`，旧 runtime 释放后新
+  runtime/句柄再 attach；同一实例禁止并发 attach/接管。
+- **宿主只读查询句柄**：宿主可另用 `indurtdb_h_open()` 以同进程非 owner 身份 attach 同实例
+  做只读查询（close 不 unlink）；该句柄**仅限只读**，写必须统一走 `rtdbd_embed_dispatch_write`，
+  否则会绕过 policy/epoch/change sink/写权威。
+- **与 YAML/delta 的边界**：YAML `points:` 与 delta 在 `start_prepared` 才施加，所以 prepare
+  后的 `catalog_scan/validate` 看到的是启动前原始旧段；宿主使用程序化目录时不应在 YAML
+  `points:` 中声明同 ID 点。旧段 `max_points` 必须与本次配置完全一致：不一致时核心
+  `indurtdb_h_open` 拒绝 attach（issue #31 缺陷 B/#44 P2-2 fail-closed），`prepare` 返回
+  `RTDBD_EMBED_ERR_SHM` 并保留旧段。
+- **prepared 状态销毁**：`rtdbd_embed_destroy(rt)` 对既有旧段按 `keep_shm=true` 保段，
+  对新创建段执行清理；`rtdbd_embed_stop(rt, keep_shm)` 也可用于 prepared 状态。
 
 ---
 
@@ -181,13 +239,16 @@ sync:
 1. **单进程单 runtime**：运行时沿用模块进程级单例（epoch/peers/defer/stats/snapshot_apply/
    connector 等）。同一进程同一时刻只允许一个活动 runtime；重复 `start` 返回
    `RTDBD_EMBED_ERR_STATE`。`stop` 后可在同进程再次 `start`（模块状态显式复位）。
-2. **单线程串行、内部零锁**：`start` / `poll` / `stop` / `health` / `dump_stats` 及所有回调
-   必须在同一线程调用，或由宿主用互斥量串行到该 runtime 线程。禁止两个线程并发调用。
+2. **单线程串行、内部主循环零锁**：`prepare` / `start_prepared` / `start` / `poll` /
+   `stop` / `destroy` / `health` / `dump_stats`、所有数据面/目录 API 及所有回调必须在同一
+   线程调用，或由宿主用互斥量串行到该 runtime 线程。禁止两个线程并发调用 runtime API。
+   **唯一例外**：`rtdbd_embed_wakeup(rt)` 线程安全，可由任意线程调用；内部仅以轻量锁保护
+   self-pipe 写端与 stop/destroy 的 fd 生命周期（主循环仍零锁）。
 3. **回调同步执行**：
-   - `log_fn(ctx, level, msg)`：在调用 `poll`/`start` 的线程同步执行；
+   - `log_fn(ctx, level, msg)`：在调用 `poll`/`start`/`start_prepared` 的线程同步执行；
    - `change_fn(ctx, ev)`：在写成功（dispatch 提交后）与同步快照 apply 每点成功后同步执行；
-   - 回调内**禁止**再次调用任何 `rtdbd_embed_*` API（包括 `poll`/`health`/`stop`）；需要异步处理
-     请投递到宿主自己的队列。
+   - 回调内**禁止**再次调用任何 `rtdbd_embed_*` API（包括 `poll`/`health`/`stop`/`wakeup`）；
+     需要异步处理请投递到宿主自己的队列。
 4. **不安装进程信号**：运行时不修改 `SIGINT/SIGTERM/SIGUSR1/SIGPIPE` 处置；socket 写使用
    `MSG_NOSIGNAL`，对端断开不会触发 `SIGPIPE` 杀死宿主。统计 dump 用显式 API。
 5. **UDS 前端开关**：`enable_uds=false` 时不创建 socket、不监听，但运行时仍可 `start/poll/stop`
@@ -205,9 +266,9 @@ sync:
   宿主 stdout/stderr。
 - `level` 取值 `RTDBD_LOG_INFO(0)` / `RTDBD_LOG_WARN(1)` / `RTDBD_LOG_ERROR(2)`。
 
-### 6.2 变更通知 sink（`change_fn`）
+### 6.2 变更通知 sink（`change_fn`，ABI v2）
 
-事件结构 `rtdbd_embed_change_t`（32B）：
+事件结构 `rtdbd_embed_change_t`（72B；前 32B 保持 #43 布局，尾部追加 v2 字段）：
 
 ```c
 typedef struct {
@@ -215,17 +276,26 @@ typedef struct {
     uint8_t  type;
     uint8_t  quality;
     uint8_t  reserved[2];
-    uint64_t value_bits;     /* 数值类型位模式，与 rtdbd_get_resp_t.value_bits 一致 */
+    uint64_t value_bits;     /* 数值类型位模式；STRING 时为 0 */
     uint64_t timestamp_ns;   /* 入库时刻墙钟 */
     uint64_t source_ts_ns;   /* 采集时刻（归一化后可非 0） */
+    /* ---- ABI v2 追加 ---- */
+    char     value_str[32];  /* STRING 值（NUL 结尾，≤31B）；非 string 清零 */
+    uint8_t  source;         /* RTDBD_EMBED_CHANGE_SRC_DISPATCH=0 / SYNC_APPLY=1 */
+    uint8_t  value_len;      /* STRING 字节长度（0..31） */
+    uint8_t  reserved2[6];
 } rtdbd_embed_change_t;
 ```
 
 触发时机：
-- UDS/VSOA dispatch 写成功（`rtdbd_dispatch_write` 提交后、通知前）：**每次成功写入一条**；
-- 同步快照 apply（`rtdbd_snapshot_apply`）：**每个实际写入点一条**；
-- 不触发：鉴权/只读/参数拒绝、写失败、LWW 跳过点、陈旧快照整组拒绝、未注册点整组拒绝。
-- 回调载荷为提交后读回的点位快照（只读拷贝），回调内不得重入 runtime。
+- dispatch 写成功（UDS/VSOA/宿主 `rtdbd_embed_dispatch_write` 提交后）：**每次成功写入一条**，
+  `source=RTDBD_EMBED_CHANGE_SRC_DISPATCH`；
+- 同步快照 apply（`rtdbd_snapshot_apply`）：**每个实际写入点一条**，
+  `source=RTDBD_EMBED_CHANGE_SRC_SYNC_APPLY`；
+- 不触发：鉴权/只读/参数拒绝、写失败、LWW 跳过点、陈旧快照整组拒绝、未注册点整组拒绝；
+- STRING 值经 `value_str`/`value_len` 提供；全局单 sink 不按点分配回调槽，覆盖 262144 点规模；
+- 回调载荷为提交后读回的点位快照（只读拷贝），回调内不得重入 runtime；
+- ABI v2 追加字段保持前 32B 偏移兼容；使用方应以 `RTDBD_EMBED_ABI_VERSION` 门禁。
 
 ### 6.3 `source_ts_ns == 0` 归一化
 
@@ -237,7 +307,264 @@ typedef struct {
 
 ---
 
-## 7. 资源预算与部署约束
+## 7. 宿主数据面 API（issue #44）
+
+所有数据面/目录 API 遵循 §5 单线程串行契约（`wakeup` 例外）；返回 `int` 结果码见 §4.2。
+
+### 7.1 dispatch 写：`rtdbd_embed_dispatch_write`
+
+```c
+typedef struct {
+    uint32_t point_id;
+    uint8_t  type;          /* RTDBD_TYPE_*（0..6，含 STRING） */
+    uint8_t  reserved[3];
+    uint64_t value_bits;    /* 数值类型位模式（与 indurtdb_point_t.value 一致） */
+    char     value_str[32]; /* STRING 值（≤31B + NUL） */
+    uint64_t source_ts_ns;  /* 采集时刻；0 且 normalize_source_ts_ns=true 时归一化 */
+    uint32_t uid;           /* policy 主体 uid */
+    uint32_t partition;     /* 请求/连接级分区（policy 与白名单） */
+} rtdbd_embed_write_req_t;             /* 64B */
+
+typedef struct {
+    uint32_t point_id;
+    uint16_t status;        /* rtdbd_embed_result_t */
+    uint16_t reserved;
+    uint64_t effective_source_ts_ns; /* 实际落库采集时刻（成功时；失败为 0） */
+    uint64_t timestamp_ns;           /* 入库墙钟时刻（成功时） */
+    uint8_t  type;                   /* 实际点位类型（成功时） */
+    uint8_t  quality;                /* 实际质量（含量程位，成功时） */
+    uint8_t  reserved2[6];
+} rtdbd_embed_write_resp_t;            /* 32B */
+
+int rtdbd_embed_dispatch_write(rtdbd_runtime_t *rt,
+                               const rtdbd_embed_write_req_t *reqs,
+                               size_t count,
+                               rtdbd_embed_write_resp_t *out);
+```
+
+语义：
+- 仅 running 可用；单点/批量 `1..1024` 且 `≤cfg.max_batch`。顶层返回 `OK` 表示批次已处理，
+  逐项结果看 `out[i].status`；顶层参数/状态错误返回 `INVALID_ARG/NOT_READY` 等。
+- 逐项与 UDS/VSOA `/point/write` 等价：`uid + partition` 走 `irt_policy_allows` 与分区白名单
+  （deny-by-default，不绕过）；读 meta 计算 EURange 量程位；成功推进 epoch；成功出口触发
+  `change_fn`；数值类型成功写还会像 UDS/VSOA 一样向已订阅的 UDS/VSOA 会话投递 NOTIFY
+  （共享 RBE 门控；线缆 NOTIFY 无 `value_str`，STRING 写仅经 `change_fn` 通知）。
+  宿主进程内调用方受信任：`uid/partition` 由宿主提供，策略只约束经本 API 的调用，
+  不等同于进程内安全隔离；VSOA 通知不记录 S4 写延迟样本（无对应 VSOA 写 t0）。
+- 额外校验：点位必须已注册（否则 `UNREGISTERED`；越界 `NOT_FOUND`）；请求 `type` 必须与
+  已注册点类型一致（否则 `TYPE_MISMATCH`）；只读点返回 `READ_ONLY`；STRING 必须 NUL 结尾且
+  ≤31B（否则 `STRING_TOO_LONG`）；内部写冲突/失败返回 `BUSY/INTERNAL`。
+- `cfg.normalize_source_ts_ns=true` 且 `source_ts_ns==0` 时以 `CLOCK_REALTIME` 归一化，并在
+  `effective_source_ts_ns` 回传实际值；默认关闭保持 0。
+- **LWW 说明**：与既有 UDS/VSOA 写入口一致，dispatch 写按提交顺序生效并推进 epoch，不做
+  `source_ts_ns` 旧值拒绝；点级 LWW 比较仅存在于同步快照 apply 侧。
+- 批量逐项提交、部分失败不回滚；失败项不推进 epoch、不触发 `change_fn`、不计 `n_writes`。
+- 回调内禁止重入任何 `rtdbd_embed_*` API。
+
+### 7.2 读取 / 列表 / 元数据 / 查名
+
+```c
+int rtdbd_embed_read(rtdbd_runtime_t *rt, uint32_t point_id,
+                     rtdbd_get_resp_t *out);
+int rtdbd_embed_batch_read(rtdbd_runtime_t *rt, const uint32_t *point_ids,
+                           size_t count, rtdbd_get_resp_t *out,
+                           uint16_t *out_status);
+int rtdbd_embed_list(rtdbd_runtime_t *rt, uint32_t partition, uint32_t offset,
+                     rtdbd_point_info_t *out, size_t cap,
+                     size_t *out_count, uint32_t *next_offset);
+int rtdbd_embed_get_meta(rtdbd_runtime_t *rt, uint32_t point_id,
+                         rtdbd_meta_payload_t *out);
+int rtdbd_embed_find_by_name(rtdbd_runtime_t *rt, uint32_t partition,
+                             const char *name, uint32_t *out_point_id);
+```
+
+- `read`/`batch_read`：复用 GET 语义，`rtdbd_get_resp_t`（64B）覆盖 7 类型（STRING 在
+  `value_str[32]`）；越界或未注册返回 `NOT_FOUND`。批量上限 `1..1024` 且 `≤cfg.max_batch`，
+  顶层 `OK` + 逐项 `out_status`，失败项 `out[i]` 清零。
+- `list`：按 ID 升序从 `offset` 扫描，`cap` 必须 >0；返回条数与 `next_offset`（无更多时为
+  `RTDBD_EMBED_CURSOR_END`）。分区白名单语义同 UDS LIST：非法具体分区返回 OK+空；
+  `RTDBD_PARTITION_ALL` 不过滤。
+- `get_meta`：返回 32B `rtdbd_meta_payload_t`；未注册/越界返回 `NOT_FOUND`。
+- `find_by_name`：按 `(partition, name)` 查 ID；分区白名单拒绝按 `NOT_FOUND`；空名/长度 ≥64
+  返回 `INVALID_ARG`。
+- `read/list/get_meta/find_by_name` 在 prepared 与 running 均可调用；`NOT_READY` 表示运行时
+  尚未 prepare/已停止。
+
+### 7.3 程序化点表与预启动旧段目录校验
+
+```c
+typedef struct {
+    char     name[64];    /* NUL 结尾，1..63 字节 */
+    uint32_t point_id;
+    uint32_t partition;
+    uint8_t  type;        /* RTDBD_TYPE_* */
+    uint8_t  access;      /* INDURTDB_ACCESS_READ_ONLY / READ_WRITE */
+    uint8_t  reserved[2];
+} rtdbd_embed_point_def_t;              /* 76B */
+
+typedef struct {
+    uint8_t kind;         /* MISSING=1 / EXTRA=2 / MISMATCH=3 */
+    uint8_t fields;       /* MISMATCH 字段掩码：NAME/TYPE/ACCESS/PARTITION */
+    uint8_t reserved[2];
+    rtdbd_embed_point_def_t actual;   /* 旧段点（MISSING 时零值） */
+    rtdbd_embed_point_def_t expected; /* 期望点（EXTRA 时零值） */
+} rtdbd_embed_catalog_diff_t;           /* 156B */
+```
+
+- **`rtdbd_embed_catalog_scan`**：按 `point_id` 升序分页枚举旧段全部命名点（含额外/残留/
+  不同分区），`cap>0`，`next_offset=RTDBD_EMBED_CURSOR_END` 表示结束；prepared/running 可调。
+- **`rtdbd_embed_catalog_validate`**：先校验期望目录（规则同 register，失败返回
+  `INVALID_ARG/DENIED/DUPLICATE` 且 `out_diff_count=0`），再与旧段全量比对：按 ID 对齐，
+  旧段多出→`EXTRA`、期望缺失→`MISSING`、同 ID 字段差异→`MISMATCH`（`fields` 位掩码
+  `RTDBD_EMBED_DIFF_F_NAME/TYPE/ACCESS/PARTITION`）。差异总数写入 `out_diff_count`；
+  最多写 `diffs_cap` 条，总数超过时返回 `BUFFER_TOO_SMALL`（前 `diffs_cap` 条已写），
+  `diffs=NULL, diffs_cap=0` 可用于仅查询总数。
+- **`rtdbd_embed_catalog_register`**（仅 prepared）：整批预校验 name/type/access/id/容量/
+  分区白名单、批内 ID 与同分区重名唯一、**ID 连续性**（排序后无空洞，允许任意起点，如
+  1..N 或 0..N-1）、与旧段已有槽位/(partition,name) 不冲突；全部通过后才逐点创建，
+  落库阶段意外失败则逆序回滚本批已创建点。任一失败**零副作用**（不创建任何点、不改旧段）。
+  `count==0` 返回 OK；running 返回 `STATE`，未就绪返回 `NOT_READY`。
+- **保段重启校验流程**：
+  1. `prepare`（attach 旧段）→ `catalog_scan`/`catalog_validate` 与期望目录对比；
+  2. 有额外/残留/字段差异时宿主决定拒绝启动或提示重建；可继续 `catalog_register` 补缺失点；
+  3. `start_prepared` 进入 running；如失败保留旧段供排查。
+- 目录校验的临时索引在调用内用有界 malloc 建立（`validate` 约 `4*max_points` +
+  名称哈希表，262144 点约数 MB，调用结束释放，不驻留）；不改变核心库零堆不变式。
+
+### 7.4 跨线程唤醒：`rtdbd_embed_wakeup`
+
+- `rtdbd_embed_wakeup(rt)` 可在任意线程调用，向 runtime 的非阻塞 self-pipe 写一个字节，
+  立即打断阻塞在 `rtdbd_embed_poll()` 的 runtime 线程；多次唤醒允许合并（管道满返回 OK）。
+- 仅 running 有效：空/错误句柄返回 `ERR_ARG`，prepared/已停止句柄返回 `ERR_STATE`。
+- 与 stop/destroy 的竞态：内部轻量锁串行化写端与 close；`stop` 返回后再调用只会得到
+  `ERR_STATE`，不会写入已关闭/复用 fd。`stop/destroy` 本身须在 runtime 线程调用（宿主应先
+  停止其它线程的 wakeup 调用再 destroy）。回调内仍禁止调用 `wakeup`。
+- `poll(timeout_ms)` 在无唤醒时仍按原超时阻塞（`<0` 默认 500ms/5ms，`>=0` 指定毫秒）。
+
+### 7.5 版本与能力内省
+
+```c
+#define RTDBD_EMBED_ABI_VERSION 2u
+uint64_t rtdbd_embed_capabilities(const rtdbd_runtime_t *rt);
+```
+
+- `RTDBD_EMBED_ABI_VERSION`：1 为 #43 初始公共头；2 为 #44（change 结构后缀扩展 + 数据面/
+  目录 API）。结构体尺寸由头内静态断言锁死（change 72B / write req 64B / resp 32B /
+  point_def 76B / catalog_diff 156B）。
+- `RTDBD_EMBED_CAP_*`：`UDS`、`VSOA`、`VSOA_ADMIN`、`VSOA_PEER`、`NORMALIZE_TS`、`STRING`、
+  `READ`、`BATCH_READ`、`LIST`、`META`、`FIND_BY_NAME`、`DISPATCH_WRITE`、`CATALOG`、
+  `WAKEUP`、`CHANGE_SOURCE`。`rtdbd_embed_capabilities(NULL)`（或运行句柄）返回编译期能力
+  矩阵：UDS/normalize/string/read/list/dispatch/catalog/wakeup 恒置位；VSOA 相关位仅
+  `INDURTDB_ENABLE_VSOA=ON` 构建置位；前端是否启用仍由 `cfg.enable_*` 控制。宿主可在
+  `prepare` 前做编译期 fail-closed，并按 cfg 判断实际启用的前端。
+
+### 7.6 完整宿主示例（Modbus/VSOA 直调 + 目录校验 + 唤醒）
+
+```c
+#include <rtdbd/rtdbd_embed.h>
+#include <pthread.h>
+
+static uint64_t g_changes = 0;
+static void on_change(void *ctx, const rtdbd_embed_change_t *ev)
+{
+    (void)ctx;
+    g_changes++;
+    if (ev->type == RTDBD_TYPE_STRING)
+        fprintf(stderr, "change id=%u str=%s src=%u\n",
+                ev->point_id, ev->value_str, ev->source);
+}
+
+static rtdbd_embed_point_def_t def(const char *name, uint32_t id,
+                                   uint8_t type, uint8_t access)
+{
+    rtdbd_embed_point_def_t d = {0};
+    snprintf(d.name, sizeof(d.name), "%s", name);
+    d.point_id = id; d.type = type; d.access = access; d.partition = 0;
+    return d;
+}
+
+int main(void)
+{
+    rtdbd_embed_cfg_t cfg;
+    rtdbd_embed_cfg_init(&cfg);
+    cfg.instance = "vplc";
+    cfg.socket_path = "/run/indurtdb/vplc.sock"; /* 可 enable_uds=false */
+    cfg.policy_path = "/etc/indurtdb/policy.txt";
+    cfg.max_points = 262144u;
+    cfg.normalize_source_ts_ns = true;
+    cfg.change_fn = on_change;
+
+    rtdbd_runtime_t *rt = NULL;
+    int rc = rtdbd_embed_prepare(&cfg, &rt);
+    if (rc != RTDBD_EMBED_OK) return rc;
+
+    /* 1) 枚举/比对旧段（保段重启）；全新段为空 */
+    rtdbd_embed_point_def_t page[1024];
+    size_t n = 0, old_points = 0; uint32_t off = 0;
+    for (;;) {
+        if (rtdbd_embed_catalog_scan(rt, off, page, 1024, &n, &off)
+            != RTDBD_EMBED_RESULT_OK) break;
+        old_points += n;
+        if (off == RTDBD_EMBED_CURSOR_END) break;
+    }
+
+    /* 期望目录（示例：2 点；实际由宿主配置生成） */
+    rtdbd_embed_point_def_t want[2] = {
+        def("mb/40001", 0, RTDBD_TYPE_DOUBLE, 3),
+        def("rt/svc/status", 1, RTDBD_TYPE_STRING, 3),
+    };
+    rtdbd_embed_catalog_diff_t diffs[8]; size_t ndiff = 0;
+    rc = rtdbd_embed_catalog_validate(rt, want, 2, diffs, 8, &ndiff);
+    if (rc == RTDBD_EMBED_RESULT_BUFFER_TOO_SMALL || ndiff > 0) {
+        /* 宿主策略：记录差异 → 拒绝启动或重建段；已有旧段时按差异决定是否补注册 */
+    }
+    /* 全新段注册（失败零副作用）；旧段目录一致时跳过 */
+    if (old_points == 0 &&
+        rtdbd_embed_catalog_register(rt, want, 2) != RTDBD_EMBED_RESULT_OK) {
+        rtdbd_embed_destroy(rt); return -1;
+    }
+
+    rc = rtdbd_embed_start_prepared(rt);
+    if (rc != RTDBD_EMBED_OK) { rtdbd_embed_destroy(rt); return rc; }
+
+    /* 2) 宿主业务线程：本示例在 runtime 线程直接调用数据面 API；跨线程须由宿主队列
+     *    串行化后由 runtime 线程消费，需要立即驱动下一轮 I/O 时可 wakeup。 */
+    rtdbd_embed_write_req_t w = {0};
+    w.point_id = 0; w.type = RTDBD_TYPE_DOUBLE; w.uid = 1000; w.partition = 0;
+    double v = 23.5; memcpy(&w.value_bits, &v, sizeof(v));
+    rtdbd_embed_write_resp_t wr;
+    if (rtdbd_embed_dispatch_write(rt, &w, 1, &wr) == RTDBD_EMBED_RESULT_OK &&
+        wr.status == RTDBD_EMBED_RESULT_OK) {
+        rtdbd_embed_wakeup(rt); /* 示例：需要立即驱动下一轮 I/O 时 */
+    }
+
+    /* 示例 STRING 写 + 读回 */
+    rtdbd_embed_write_req_t ws = {0};
+    ws.point_id = 1; ws.type = RTDBD_TYPE_STRING; ws.uid = 1000;
+    snprintf(ws.value_str, sizeof(ws.value_str), "RUN");
+    if (rtdbd_embed_dispatch_write(rt, &ws, 1, &wr) == RTDBD_EMBED_RESULT_OK &&
+        wr.status == RTDBD_EMBED_RESULT_OK) {
+        rtdbd_get_resp_t rd;
+        rtdbd_embed_read(rt, 1, &rd); /* rd.value_str == "RUN" */
+    }
+
+    for (int i = 0; i < 100; ++i) {
+        rc = rtdbd_embed_poll(rt, 50);
+        if (rc != RTDBD_EMBED_OK) break;
+    }
+    rtdbd_embed_stop(rt, true); /* 保段，下次 prepare 可校验旧段 */
+    rtdbd_embed_destroy(rt);
+    return 0;
+}
+```
+
+> 说明：示例展示“全新段注册 / 旧段已有目录”两条路径；实际宿主应以
+> `catalog_validate` 的差异结果决定是否调用 `catalog_register`（对已存在的同 ID 点调用
+> register 会返回 `DUPLICATE` 并零副作用）。
+
+---
+
+## 8. 资源预算与部署约束
 
 以下为 Release x86_64 实测（2026-12-19，默认构建与 VSOA 构建）：
 
@@ -246,7 +573,7 @@ typedef struct {
 | `rtdbd`/嵌入库 BSS | 约 0.95 MiB（`size` 实测 998,400B） | 约 67.3 MiB（70,543,968B；其中 `vsoa_adapter` ~34.9MB、`vsoa_connector` ~34.6MB 静态表） |
 | 共享内存段 | 由配置点位容量决定；262,144 点实测约 46.1 MB（46,139,520B，含点位/索引/元数据/订阅槽） | 同左 |
 | 线程 | 运行时不创建线程；由宿主单线程驱动 `poll` | 同左；libvsoa 后端行为由 SDK 决定，本库按单线程 pump |
-| fd | 1 个 UDS listen + 最多 `max_clients` 个连接（默认上限 128）+ 端口/统计文件句柄（临时关闭） | 另加 admin/peer VSOA 监听 socket、connector 到每个 peer 的 client socket + SDK 内部 fd |
+| fd | 1 个 UDS listen + 最多 `max_clients` 个连接（默认上限 128）+ 2 个 wakeup self-pipe fd + 端口/统计文件句柄（临时关闭） | 另加 admin/peer VSOA 监听 socket、connector 到每个 peer 的 client socket + SDK 内部 fd |
 | 线程栈 | 见下 | 另含 libvsoa 调用栈，不可仅按本库帧估算 |
 
 **线程栈（`-fstack-usage` 实测，OFF；ON 适配层同源改造）**：已把原栈上大缓冲移为静态复用
@@ -260,12 +587,17 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
 **其它约束**：
 - VSOA 构建占用约 67MB BSS，仅需写权威/UDS 的宿主应使用 OFF 构建；
 - 共享内存段按 `max_points` 预分配，嵌入前按点位规模估算内存；
-- 单进程不支持同时运行多个 rtdbd runtime；需要多实例请使用独立进程形态或分进程部署；
-- 回调内可能更新宿主订阅队列，但不得重入 runtime API；日志/变更回调应保持短小、非阻塞。
+- `destroy` 后不得复用旧句柄指针（`g_rt_obj` 为静态单例地址）；句柄内 `uid/partition`
+  由宿主进程提供，策略只约束经本 API 的调用，不等同于进程内安全隔离；
+- 回调内可能更新宿主订阅队列，但不得重入 runtime API；日志/变更回调应保持短小、非阻塞；
+- issue #44 目录校验/注册的临时堆内存仅在调用期间存在：262144 点校验约数 MB 级别，
+  262144 点批量注册/校验 + 全量写入实测在 Release x86_64 约 0.35s（`test_embed_runtime`
+  规模用例）；SylixOS 交叉编译应与既有目标一致验证，真机耗时需现场测量；
+- 运行时不创建线程；`wakeup` 仅写 self-pipe，不引入后台线程。
 
 ---
 
-## 8. 兼容性与排障
+## 9. 兼容性与排障
 
 - **UDS 协议兼容**：协议主版本仍 3；`PING/HEALTH/WRITE/GET/LIST/FIND_BY_NAME/GET_META/BATCH_READ/
   BATCH_WRITE/CAPS/GET_PEERS/GET_LOG/AUDIT_DUMP` 等与独立进程一致；`RTDBD_OP_HEALTH` 只读免鉴权。
@@ -273,13 +605,34 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
   写权限依据 UDS `SO_PEERCRED` 或 VSOA 握手身份，无热加载。
 - **已有配置行为**：配置解析行为与 CLI 一致，YAML `rtdbd:` 容量可被 cfg 显式字段覆盖；
   `--instance` 字符集 `[A-Za-z0-9_-]`；未知 `rtdbd:` 键与未知 `sync:` 键 fail-fast（错误行号）。
+- **STRING 与同步边界（issue #44）**：STRING（≤31B）仅在 embed 数据面写/读/change 事件开放；
+  UDS/VSOA 写协议保持 8B 数值语义不变。同步**全量快照**已可携带完整 `indurtdb_point_t`
+  （含 string），但同步 **delta** 记录仍仅有 `value_bits`，string 变化不经 delta 通道传播，
+  依赖全量快照或宿主侧另行同步。
+- **LWW/写语义**：dispatch 写入口（UDS/VSOA/宿主）按提交顺序生效并推进 epoch；点级
+  `source_timestamp_ns` LWW 跳过仅存在于同步快照 apply；宿主不应假设 dispatch 写拒绝旧
+  `source_ts_ns`。
+- **宿主数据面兼容**：`rtdbd_embed_change_t` 从 32B 扩展为 72B（前 32B 偏移不变），
+  `RTDBD_EMBED_ABI_VERSION=2`；`rtdbd_embed_dispatch_write` 数值写额外触发 UDS/VSOA 订阅
+  NOTIFY（与写入口共用 RBE 门控），STRING 写因线缆 NOTIFY 无 `value_str` 只触发 `change_fn`。
+- **目录/保段约束**：旧段 `max_points` 必须与本次配置完全一致；不一致时 attach 被
+  fail-closed 拒绝（`prepare` 返回 `RTDBD_EMBED_ERR_SHM` 且保留旧段，同时规避 issue #31
+  缺陷 B 的按小尺寸 mmap 越界风险）。
+  `prepare` 不加载 YAML `points:`/delta，`start_prepared` 才加载；宿主使用程序化点表时
+  不要在 YAML `points:` 声明同 ID 点。
 - **常见失败**：
   - `RTDBD_EMBED_ERR_CONFIG`：检查 YAML 行号、policy 行号、peers 文件（含自地址/格式错误）、
     `sync:` 不支持键或 `sync.enabled=true` 在 OFF 构建；
   - `RTDBD_EMBED_ERR_ARG`：空实例、非法 max_points/socket、显式无效 `sync_self_addr`、无效 `vsoa_bind`、OFF 构建请求 VSOA；
   - YAML 中的 `sync.self_addr` 非法按 `RTDBD_EMBED_ERR_CONFIG`（退出码 2）处理，使 supervisor 停止 respawn。
   - `RTDBD_EMBED_ERR_SHM`：共享内存打开失败或已有段容量/版本不匹配；
-  - `RTDBD_EMBED_ERR_SELFCHECK`：段头 magic/version/CRC 校验失败。
-- 未验证边界：SylixOS 交叉编译链接与 ON 构建真机运行未在本变更内实机验证；
+  - `RTDBD_EMBED_ERR_SELFCHECK`：段头 magic/version/CRC 校验失败；
+  - 数据面 `NOT_READY`：未 prepare/已停止，或 prepared 状态调用 dispatch 写；
+    `STATE`：already prepared/running 重复调用或 running 状态调用 catalog_register；
+    `UNREGISTERED`：id 在容量内但未注册；`TYPE_MISMATCH`：请求类型与注册类型不一致；
+    `STRING_TOO_LONG`：string 无 NUL 或 >31B；`DENIED`：policy/分区白名单拒绝。
+- 未验证边界：SylixOS aarch64/arm32（VSOA=ON，`lib/sylixos/aarch64` 与 `lib/sylixos/arm`）
+  交叉编译 `rtdbd_embed` 与 `rtdbd` 已在本变更验证零警告；**真机运行**、`wakeup` 线程行为
+  与 262144 点规模耗时未在本环境实机测量，需现场验证；
   ON 构建同进程多 VSOA server（admin+peer+第三 server）共存已有 spike 证据，但属于 SDK 行为验证
   范围，宿主升级 libvsoa 后需复测。

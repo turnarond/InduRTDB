@@ -109,6 +109,48 @@ uint16_t rtdbd_dispatch_write(indurtdb_t *h, const irt_policy_t *policy,
                                uint32_t uid, uint32_t partition,
                                indurtdb_meta_t *out_meta);
 
+/* issue #44：宿主 embed 写入口（transport 无关扩展语义）。
+ * 与 rtdbd_dispatch_write 共享 policy/分区/EURange/epoch/sink 路径，额外支持
+ * STRING（value_str ≤31B）、已注册点/类型匹配校验与细分状态码。
+ * 仅 runtime 线程/宿主串行调用；legacy UDS/VSOA 语义/状态码不变。 */
+typedef enum {
+    RTDBD_DISPATCH_WR_OK = 0,
+    RTDBD_DISPATCH_WR_BAD_REQUEST,
+    RTDBD_DISPATCH_WR_DENIED,
+    RTDBD_DISPATCH_WR_NOT_FOUND,
+    RTDBD_DISPATCH_WR_UNREGISTERED,
+    RTDBD_DISPATCH_WR_READ_ONLY,
+    RTDBD_DISPATCH_WR_TYPE_MISMATCH,
+    RTDBD_DISPATCH_WR_STRING_TOO_LONG,
+    RTDBD_DISPATCH_WR_BUSY,
+    RTDBD_DISPATCH_WR_INTERNAL
+} rtdbd_dispatch_write_status_t;
+
+typedef struct {
+    uint32_t point_id;
+    uint8_t  type;
+    uint8_t  reserved[3];
+    uint64_t value_bits;
+    char     value_str[32];
+    uint64_t source_ts_ns;
+} rtdbd_dispatch_write_req_t;
+
+typedef struct {
+    uint8_t  status;          /* rtdbd_dispatch_write_status_t */
+    uint8_t  effective_type;
+    uint8_t  quality;
+    uint8_t  reserved;
+    uint64_t timestamp_ns;
+    uint64_t effective_source_ts_ns;
+} rtdbd_dispatch_write_result_t;
+
+uint8_t rtdbd_dispatch_write_ex(indurtdb_t *h, const irt_policy_t *policy,
+                                const rtdbd_conf_t *conf,
+                                const rtdbd_dispatch_write_req_t *w,
+                                uint32_t uid, uint32_t partition,
+                                indurtdb_meta_t *out_meta,
+                                rtdbd_dispatch_write_result_t *out_res);
+
 /* 订阅鉴权（订阅路径的共享语义）：点位存在性 + 策略 + 分区。
  * ⚠ 分区语义**与写路径不同**：订阅用**点位所属分区**（pt.partition），
  * 写路径用连接级默认分区 —— 两者不可混用。
@@ -184,6 +226,15 @@ uint16_t rtdbd_dispatch_list_snapshot(indurtdb_t *h, const rtdbd_conf_t *conf,
                                       uint32_t partition, uint32_t max, uint32_t offset,
                                       uint32_t max_points, uint8_t *buf, size_t cap,
                                       size_t *out_len);
+
+/* issue #44：宿主分页列表（结构体输出，非线缆字节缓冲）。按 id 升序从 offset 扫描
+ * 至多 max_points 范围，最多写入 cap 条命名点；*next_offset 为下一次扫描起点，
+ * 到达末尾时等于 max_points（由 embed 层映射为 CURSOR_END）。 */
+uint16_t rtdbd_dispatch_list_page(indurtdb_t *h, const rtdbd_conf_t *conf,
+                                  uint32_t partition, uint32_t offset,
+                                  uint32_t max_points, rtdbd_point_info_t *out,
+                                  uint32_t cap, uint32_t *out_count,
+                                  uint32_t *next_offset);
 /* 日志环形快照：注入 logbuf 指针；max==0→全部、>RTDBD_LOG_CAPACITY→128，
  * 再按 cap 截断到 min(n, cap/128)；单页快照无游标。 */
 uint16_t rtdbd_dispatch_log_snapshot(const irt_logbuf_t *logbuf, uint32_t max,

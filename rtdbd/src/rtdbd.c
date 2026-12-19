@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -2143,8 +2144,10 @@ static void drain_deferred_actions(void)
  * ========================================================================== */
 
 struct rtdbd_runtime {
-    bool started;
+    bool prepared;          /* issue #44：prepare 完成、尚未 start_prepared */
+    bool started;           /* running 状态（#43 语义） */
     bool stopped;
+    bool segment_existed;   /* prepare 时检测到既有 shm 段（destroy 清理策略） */
     rtdbd_embed_log_fn    log_fn;
     void*                 log_ctx;
     rtdbd_embed_change_fn change_fn;
@@ -2153,6 +2156,18 @@ struct rtdbd_runtime {
 
 static struct rtdbd_runtime g_rt_obj;
 static rtdbd_runtime_t* g_active_rt = NULL;
+
+/* issue #44：跨线程 wakeup self-pipe；仅 wakeup/stop/teardown 路径使用轻量锁，
+ * 主循环 poll 路径仍零锁。fd 生命周期由 g_wake_lock 串行化，避免 stop 关闭后
+ * 其它线程写入已复用 fd。 */
+static pthread_mutex_t g_wake_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_wake_rfd = -1;
+static int g_wake_wfd = -1;
+static uint32_t g_cfg_initial_clients = RTDBD_INITIAL_CLIENTS;
+static bool g_cfg_vsoa_admin = false;
+static bool g_cfg_vsoa_peer = false;
+static uint16_t g_cfg_vsoa_port = 0;
+static uint16_t g_cfg_vsoa_peer_port = 18998u;
 
 /* 配置字符串深拷贝存储（cfg 可在 start 返回后被调用方释放）。 */
 static char g_cfg_instance[128];
@@ -2244,9 +2259,62 @@ static void embed_change_adapter(void* ctx, const rtdbd_embed_change_t* ev)
     }
 }
 
+/* issue #44：wakeup self-pipe 生命周期。init 在 start_prepared 中调用，
+ * close 在 teardown/reset 中调用；wakeup 写入与 close 在同一把锁下串行。 */
+static int wakeup_pipe_init(void)
+{
+    int fds[2] = { -1, -1 };
+    if (pipe(fds) != 0) return -1;
+    for (int i = 0; i < 2; ++i) {
+        int fl = fcntl(fds[i], F_GETFL, 0);
+        if (fl < 0 || fcntl(fds[i], F_SETFL, fl | O_NONBLOCK) < 0) {
+            close(fds[0]);
+            if (fds[1] >= 0) close(fds[1]);
+            return -1;
+        }
+        int fdfl = fcntl(fds[i], F_GETFD, 0);
+        if (fdfl < 0 || fcntl(fds[i], F_SETFD, fdfl | FD_CLOEXEC) < 0) {
+            close(fds[0]);
+            if (fds[1] >= 0) close(fds[1]);
+            return -1;
+        }
+    }
+    pthread_mutex_lock(&g_wake_lock);
+    g_wake_rfd = fds[0];
+    g_wake_wfd = fds[1];
+    pthread_mutex_unlock(&g_wake_lock);
+    return 0;
+}
+
+static void wakeup_pipe_close(void)
+{
+    pthread_mutex_lock(&g_wake_lock);
+    int rfd = g_wake_rfd;
+    int wfd = g_wake_wfd;
+    g_wake_rfd = -1;
+    g_wake_wfd = -1;
+    if (rfd >= 0) close(rfd);
+    if (wfd >= 0) close(wfd);
+    pthread_mutex_unlock(&g_wake_lock);
+}
+
+static void wakeup_drain(void)
+{
+    int rfd = g_wake_rfd;
+    if (rfd < 0) return;
+    char buf[64];
+    while (read(rfd, buf, sizeof(buf)) > 0) { /* drain */ }
+}
+
 /* 复位全部运行时全局状态与模块单例（stop 后 / 下次 start 前）。 */
 static void runtime_reset_state(void)
 {
+    wakeup_pipe_close();
+    g_cfg_initial_clients = RTDBD_INITIAL_CLIENTS;
+    g_cfg_vsoa_admin = false;
+    g_cfg_vsoa_peer = false;
+    g_cfg_vsoa_port = 0u;
+    g_cfg_vsoa_peer_port = 18998u;
     g_h = NULL;
     g_max_points = 0;
     g_max_clients = RTDBD_MAX_CLIENTS;
@@ -2410,6 +2478,10 @@ static void runtime_teardown(bool keep_shm, bool graceful)
 static int runtime_start_fail(int code)
 {
     runtime_teardown(true, false);
+    g_rt_obj.prepared = false;
+    g_rt_obj.started  = false;
+    g_rt_obj.stopped  = true;
+    if (g_active_rt == &g_rt_obj) g_active_rt = NULL;
     return code;
 }
 
@@ -2440,11 +2512,11 @@ const char* rtdbd_embed_strerror(int status)
     }
 }
 
-int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
+static int embed_prepare_internal(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
 {
     if (!cfg || !out) return RTDBD_EMBED_ERR_ARG;
     *out = NULL;
-    if (g_active_rt && g_active_rt->started && !g_active_rt->stopped) {
+    if (g_active_rt && !g_active_rt->stopped) {
         return RTDBD_EMBED_ERR_STATE; /* 单进程单 runtime（单线程串行契约） */
     }
 
@@ -2575,9 +2647,8 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
         }
 #endif
     }
-    const bool want_vsoa = vsoa_admin || vsoa_peer;
 #ifndef INDURTDB_ENABLE_VSOA
-    if (want_vsoa) {
+    if (vsoa_admin || vsoa_peer) {
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
                         "rtdbd: VSOA requested but built with INDURTDB_ENABLE_VSOA=OFF");
         return runtime_start_fail(RTDBD_EMBED_ERR_ARG);
@@ -2702,6 +2773,16 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
     g_max_subs = max_subs;
     g_initial_subs = initial_subs;
     g_max_batch = max_batch;
+    g_cfg_initial_clients = initial_clients;
+#ifdef INDURTDB_ENABLE_VSOA
+    g_cfg_vsoa_admin = vsoa_admin;
+    g_cfg_vsoa_peer  = vsoa_peer;
+#else
+    g_cfg_vsoa_admin = false;
+    g_cfg_vsoa_peer  = false;
+#endif
+    g_cfg_vsoa_port = cfg->vsoa_port;
+    g_cfg_vsoa_peer_port = cfg->vsoa_peer_port ? cfg->vsoa_peer_port : 18998u;
 
     /* ---- 共享内存段打开（owner/attach） ---- */
     indurtdb_cfg_t icfg;
@@ -2747,6 +2828,24 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
         }
     } else if (g_cfg_epoch_file[0]) {
         g_epoch_file = g_cfg_epoch_file;
+    }
+
+    /* issue #44：prepare 阶段到此为止；YAML points/delta/前端/连接池在
+     * start_prepared（embed_activate_internal）中才施加/启动，保证宿主可先做
+     * catalog_scan/validate/register。 */
+    g_rt_obj.segment_existed = segment_existed;
+    g_rt_obj.prepared = true;
+    g_rt_obj.started  = false;
+    g_rt_obj.stopped  = false;
+    g_active_rt = &g_rt_obj;
+    *out = &g_rt_obj;
+    return RTDBD_EMBED_OK;
+}
+
+static int embed_activate_internal(rtdbd_runtime_t* rt)
+{
+    if (!rt || rt != g_active_rt || !rt->prepared || rt->started || rt->stopped) {
+        return RTDBD_EMBED_ERR_STATE;
     }
 
     /* ---- 点位配置加载（失败保留段：detach） ---- */
@@ -2851,7 +2950,7 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
                         g_cfg_socket, g_cfg_instance);
     }
 
-    if (!conn_pool_init(initial_clients, initial_subs)) {
+    if (!conn_pool_init(g_cfg_initial_clients, g_initial_subs)) {
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
                         "rtdbd: failed to preallocate connections");
         return runtime_start_fail(RTDBD_EMBED_ERR_SHM);
@@ -2859,6 +2958,7 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
 
 #ifdef INDURTDB_ENABLE_VSOA
     /* ---- VSOA admin / peer 前端（独立开关；OFF 构建裁掉） ---- */
+    const bool want_vsoa = g_cfg_vsoa_admin || g_cfg_vsoa_peer;
     if (want_vsoa) {
         memset(&g_vsoa_handler, 0, sizeof(g_vsoa_handler));
         g_vsoa_handler.handle = vsoa_main_handler;
@@ -2875,8 +2975,8 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
         if (g_cfg_vsoa_bind[0]) g_vsoa_bind = g_cfg_vsoa_bind;
         if (g_cfg_peer_token[0]) g_peer_token = g_cfg_peer_token;
         if (g_cfg_peer_service[0]) g_peer_service = g_cfg_peer_service;
-        g_vsoa_port = cfg->vsoa_port;
-        g_vsoa_peer_port = cfg->vsoa_peer_port ? cfg->vsoa_peer_port : 18998u;
+        g_vsoa_port = g_cfg_vsoa_port;
+        g_vsoa_peer_port = g_cfg_vsoa_peer_port;
         if (g_cfg_sync_node_id[0]) g_sync_node_id_global = g_cfg_sync_node_id;
         if (g_cfg_pull_evidence_file[0]) g_pull_evidence_file = g_cfg_pull_evidence_file;
         if (g_cfg_vsoa_token_file[0]) g_vsoa_token_file = g_cfg_vsoa_token_file;
@@ -2884,7 +2984,7 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
         if (g_cfg_vsoa_peer_port_file[0]) g_vsoa_peer_port_file = g_cfg_vsoa_peer_port_file;
         if (g_cfg_vsoa_peer_token_file[0]) g_vsoa_peer_token_file = g_cfg_vsoa_peer_token_file;
 
-        if (vsoa_admin) {
+        if (g_cfg_vsoa_admin) {
             g_vsoa_admin_enabled = true;
             g_vsoa = rtdbd_vsoa_adapter_create(&g_vsoa_handler);
             if (!g_vsoa) {
@@ -2936,7 +3036,7 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
         }
 
         /* S2b connector：peers-file + 任一 VSOA 前端启用时建立 */
-        if (g_cfg_peers_file[0] && (vsoa_admin || vsoa_peer)) {
+        if (g_cfg_peers_file[0] && (g_cfg_vsoa_admin || g_cfg_vsoa_peer)) {
             FILE* pf = fopen(g_cfg_peers_file, "r");
             if (pf) {
                 size_t got = fread(g_peers_text, 1u, sizeof(g_peers_text) - 1u, pf);
@@ -2959,7 +3059,7 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
             }
         }
 
-        if (vsoa_peer) {
+        if (g_cfg_vsoa_peer) {
             g_vsoa_peer_enabled = true;
             g_vsoa_peer = rtdbd_vsoa_adapter_create_ex(&g_vsoa_handler,
                                                        RTDBD_VSOA_MODE_SYNC_ONLY);
@@ -3016,11 +3116,18 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
                         g_cfg_instance);
     }
 
-    /* ---- pollfd 数组（容量容纳 UDS + VSOA fd_set 展开） ---- */
+    /* issue #44：wakeup self-pipe（在 fd 数组分配/进入 running 前创建） */
+    if (wakeup_pipe_init() != 0) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: failed to create wakeup pipe: %s", strerror(errno));
+        return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+    }
+
+    /* ---- pollfd 数组（容量容纳 UDS + VSOA fd_set 展开 + wakeup fd） ---- */
 #ifdef INDURTDB_ENABLE_VSOA
-    g_fds_cap = (int)RTDBD_MAX_CLIENTS + 1 + FD_SETSIZE;
+    g_fds_cap = (int)RTDBD_MAX_CLIENTS + 2 + FD_SETSIZE;
 #else
-    g_fds_cap = (int)RTDBD_MAX_CLIENTS + 1;
+    g_fds_cap = (int)RTDBD_MAX_CLIENTS + 2;
 #endif
     g_fds = (struct pollfd*)calloc((size_t)g_fds_cap, sizeof(*g_fds));
     if (!g_fds) {
@@ -3029,18 +3136,50 @@ int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
         return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
     }
 
-    g_rt_obj.started = true;
-    g_rt_obj.stopped = false;
-    g_active_rt = &g_rt_obj;
-    *out = &g_rt_obj;
+    rt->prepared = false;
+    rt->started  = true;
+    rt->stopped  = false;
+    return RTDBD_EMBED_OK;
+}
+
+int rtdbd_embed_prepare(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
+{
+    return embed_prepare_internal(cfg, out);
+}
+
+int rtdbd_embed_start_prepared(rtdbd_runtime_t* rt)
+{
+    if (!rt) return RTDBD_EMBED_ERR_ARG;
+    if (rt != &g_rt_obj || rt != g_active_rt) return RTDBD_EMBED_ERR_STATE;
+    if (!rt->prepared || rt->started || rt->stopped) return RTDBD_EMBED_ERR_STATE;
+    return embed_activate_internal(rt);
+}
+
+int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
+{
+    if (!cfg || !out) return RTDBD_EMBED_ERR_ARG;
+    *out = NULL;
+    int rc = embed_prepare_internal(cfg, out);
+    if (rc != RTDBD_EMBED_OK) {
+        *out = NULL;
+        return rc;
+    }
+    rtdbd_runtime_t* rt = *out;
+    rc = embed_activate_internal(rt);
+    if (rc != RTDBD_EMBED_OK) {
+        *out = NULL;
+        return rc;
+    }
     return RTDBD_EMBED_OK;
 }
 
 int rtdbd_embed_poll(rtdbd_runtime_t* rt, int timeout_ms)
 {
-    if (!rt || rt != g_active_rt || !rt->started || rt->stopped) {
+    if (!rt || rt != g_active_rt) {
         return RTDBD_EMBED_ERR_ARG;
     }
+    if (rt->started && rt->stopped) return RTDBD_EMBED_ERR_ARG;
+    if (!rt->started) return RTDBD_EMBED_ERR_STATE; /* prepared 尚未启动 */
     if (!g_fds) return RTDBD_EMBED_ERR_STATE;
 
     /* v3.11：每轮推进快照流（最多 64 帧/连接） */
@@ -3086,6 +3225,16 @@ int rtdbd_embed_poll(rtdbd_runtime_t* rt, int timeout_ms)
     }
 #endif
 
+    /* issue #44：wakeup read 端纳入统一 poll；无唤醒时保持既有超时语义。 */
+    int wake_idx = -1;
+    if (g_wake_rfd >= 0 && nfds < g_fds_cap) {
+        wake_idx = nfds;
+        g_fds[wake_idx].fd = g_wake_rfd;
+        g_fds[wake_idx].events = POLLIN;
+        g_fds[wake_idx].revents = 0;
+        nfds++;
+    }
+
     int poll_ms;
     if (timeout_ms < 0) {
         poll_ms = 500;
@@ -3099,6 +3248,9 @@ int rtdbd_embed_poll(rtdbd_runtime_t* rt, int timeout_ms)
     if (ready < 0) {
         if (errno == EINTR) return RTDBD_EMBED_OK;
         return RTDBD_EMBED_ERR_IO;
+    }
+    if (wake_idx >= 0 && (g_fds[wake_idx].revents & POLLIN)) {
+        wakeup_drain();
     }
 
     scan_timeouts(g_conns, g_conn_high, g_timeout_ns);
@@ -3222,11 +3374,586 @@ int rtdbd_embed_poll(rtdbd_runtime_t* rt, int timeout_ms)
     return RTDBD_EMBED_OK;
 }
 
+int rtdbd_embed_wakeup(rtdbd_runtime_t* rt)
+{
+    if (!rt || rt != &g_rt_obj) return RTDBD_EMBED_ERR_ARG;
+    int rc;
+    pthread_mutex_lock(&g_wake_lock);
+    int wfd = g_wake_wfd;
+    if (wfd < 0) {
+        rc = RTDBD_EMBED_ERR_STATE;
+    } else {
+        char b = 1;
+        ssize_t n;
+        do {
+            n = write(wfd, &b, 1u);
+        } while (n < 0 && errno == EINTR);
+        if (n == 1 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))) {
+            rc = RTDBD_EMBED_OK; /* 合并多次唤醒；管道已满等价已有待处理唤醒 */
+        } else {
+            rc = RTDBD_EMBED_ERR_IO;
+        }
+    }
+    pthread_mutex_unlock(&g_wake_lock);
+    return rc;
+}
+
+const char* rtdbd_embed_result_strerror(int result)
+{
+    switch (result) {
+    case RTDBD_EMBED_RESULT_OK:               return "ok";
+    case RTDBD_EMBED_RESULT_NOT_FOUND:        return "not found";
+    case RTDBD_EMBED_RESULT_DENIED:           return "denied";
+    case RTDBD_EMBED_RESULT_READ_ONLY:        return "point is read-only";
+    case RTDBD_EMBED_RESULT_TYPE_MISMATCH:    return "type mismatch";
+    case RTDBD_EMBED_RESULT_INVALID_ARG:      return "invalid argument";
+    case RTDBD_EMBED_RESULT_BUSY:             return "busy";
+    case RTDBD_EMBED_RESULT_INTERNAL:         return "internal error";
+    case RTDBD_EMBED_RESULT_NOT_READY:        return "runtime not ready";
+    case RTDBD_EMBED_RESULT_STRING_TOO_LONG:  return "string too long or not terminated";
+    case RTDBD_EMBED_RESULT_BUFFER_TOO_SMALL: return "buffer too small";
+    case RTDBD_EMBED_RESULT_UNREGISTERED:     return "point unregistered";
+    case RTDBD_EMBED_RESULT_FULL:             return "capacity full";
+    case RTDBD_EMBED_RESULT_DUPLICATE:        return "duplicate point id or name";
+    case RTDBD_EMBED_RESULT_UNSUPPORTED:      return "unsupported";
+    case RTDBD_EMBED_RESULT_STATE:            return "invalid state";
+    default:                                  return "unknown";
+    }
+}
+
+uint64_t rtdbd_embed_capabilities(const rtdbd_runtime_t* rt)
+{
+    (void)rt;
+    uint64_t caps = RTDBD_EMBED_CAP_UDS |
+                    RTDBD_EMBED_CAP_NORMALIZE_TS |
+                    RTDBD_EMBED_CAP_STRING |
+                    RTDBD_EMBED_CAP_READ |
+                    RTDBD_EMBED_CAP_BATCH_READ |
+                    RTDBD_EMBED_CAP_LIST |
+                    RTDBD_EMBED_CAP_META |
+                    RTDBD_EMBED_CAP_FIND_BY_NAME |
+                    RTDBD_EMBED_CAP_DISPATCH_WRITE |
+                    RTDBD_EMBED_CAP_CATALOG |
+                    RTDBD_EMBED_CAP_WAKEUP |
+                    RTDBD_EMBED_CAP_CHANGE_SOURCE;
+#ifdef INDURTDB_ENABLE_VSOA
+    caps |= RTDBD_EMBED_CAP_VSOA |
+            RTDBD_EMBED_CAP_VSOA_ADMIN |
+            RTDBD_EMBED_CAP_VSOA_PEER;
+#endif
+    return caps;
+}
+
+/* ---- issue #44：宿主数据面 API 实现 ---- */
+
+static bool data_read_ready(const rtdbd_runtime_t* rt)
+{
+    return rt && rt == g_active_rt && !rt->stopped &&
+           (rt->prepared || rt->started) && g_h != NULL;
+}
+
+static bool data_write_ready(const rtdbd_runtime_t* rt)
+{
+    return rt && rt == g_active_rt && rt->started && !rt->stopped && g_h != NULL;
+}
+
+static uint16_t embed_result_from_dispatch(uint8_t st)
+{
+    switch (st) {
+    case RTDBD_DISPATCH_WR_OK:             return RTDBD_EMBED_RESULT_OK;
+    case RTDBD_DISPATCH_WR_BAD_REQUEST:    return RTDBD_EMBED_RESULT_INVALID_ARG;
+    case RTDBD_DISPATCH_WR_DENIED:         return RTDBD_EMBED_RESULT_DENIED;
+    case RTDBD_DISPATCH_WR_NOT_FOUND:      return RTDBD_EMBED_RESULT_NOT_FOUND;
+    case RTDBD_DISPATCH_WR_UNREGISTERED:   return RTDBD_EMBED_RESULT_UNREGISTERED;
+    case RTDBD_DISPATCH_WR_READ_ONLY:      return RTDBD_EMBED_RESULT_READ_ONLY;
+    case RTDBD_DISPATCH_WR_TYPE_MISMATCH:  return RTDBD_EMBED_RESULT_TYPE_MISMATCH;
+    case RTDBD_DISPATCH_WR_STRING_TOO_LONG:return RTDBD_EMBED_RESULT_STRING_TOO_LONG;
+    case RTDBD_DISPATCH_WR_BUSY:           return RTDBD_EMBED_RESULT_BUSY;
+    case RTDBD_DISPATCH_WR_INTERNAL:       return RTDBD_EMBED_RESULT_INTERNAL;
+    default:                               return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+}
+
+static uint16_t embed_result_from_st(uint16_t st)
+{
+    switch (st) {
+    case RTDBD_ST_OK:          return RTDBD_EMBED_RESULT_OK;
+    case RTDBD_ST_NOT_FOUND:   return RTDBD_EMBED_RESULT_NOT_FOUND;
+    case RTDBD_ST_BAD_REQUEST: return RTDBD_EMBED_RESULT_INVALID_ARG;
+    case RTDBD_ST_NO_MEM:      return RTDBD_EMBED_RESULT_INTERNAL;
+    case RTDBD_ST_DENIED:      return RTDBD_EMBED_RESULT_DENIED;
+    default:                   return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+}
+
+static const char* embed_copy_name(char dst[RTDBD_EMBED_NAME_MAX], const char* src)
+{
+    size_t n = strnlen(src, RTDBD_EMBED_NAME_MAX);
+    if (n >= RTDBD_EMBED_NAME_MAX) n = RTDBD_EMBED_NAME_MAX - 1u;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+    return dst;
+}
+
+int rtdbd_embed_dispatch_write(rtdbd_runtime_t* rt,
+                               const rtdbd_embed_write_req_t* reqs,
+                               size_t count,
+                               rtdbd_embed_write_resp_t* out)
+{
+    if (!rt || !reqs || !out) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_write_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    if (count == 0u || count > RTDBD_BATCH_MAX || count > g_max_batch) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        memset(&out[i], 0, sizeof(out[i]));
+        out[i].point_id = reqs[i].point_id;
+
+        rtdbd_dispatch_write_req_t dw;
+        memset(&dw, 0, sizeof(dw));
+        dw.point_id     = reqs[i].point_id;
+        dw.type         = reqs[i].type;
+        dw.value_bits   = reqs[i].value_bits;
+        memcpy(dw.value_str, reqs[i].value_str, sizeof(dw.value_str));
+        dw.source_ts_ns = reqs[i].source_ts_ns;
+
+        indurtdb_meta_t meta;
+        rtdbd_dispatch_write_result_t res;
+        memset(&meta, 0, sizeof(meta));
+        memset(&res, 0, sizeof(res));
+        uint8_t st = rtdbd_dispatch_write_ex(g_h, &g_policy, &g_conf, &dw,
+                                             reqs[i].uid, reqs[i].partition,
+                                             &meta, &res);
+        out[i].status = embed_result_from_dispatch(st);
+        if (st == RTDBD_DISPATCH_WR_OK) {
+            out[i].effective_source_ts_ns = res.effective_source_ts_ns;
+            out[i].timestamp_ns = res.timestamp_ns;
+            out[i].type = res.effective_type;
+            out[i].quality = res.quality;
+
+            /* 与 UDS/VSOA 写入口一致：成功写后向已订阅的 UDS/VSOA 会话投递
+             * NOTIFY（RBE 门控/帧内容共用 dispatch）。线缆 NOTIFY 无 value_str，
+             * 故 string 写仅经 change_fn 通知，不发线缆通知。 */
+            if (reqs[i].type != RTDBD_TYPE_STRING) {
+                rtdbd_write_req_t lw;
+                memset(&lw, 0, sizeof(lw));
+                lw.point_id     = reqs[i].point_id;
+                lw.type         = reqs[i].type;
+                lw.value_bits   = reqs[i].value_bits;
+                lw.source_ts_ns = reqs[i].source_ts_ns;
+                notify_broadcast(g_h, g_conns, g_conn_high, &lw, &meta);
+#ifdef INDURTDB_ENABLE_VSOA
+                /* 仅 admin/双栈前端有可订阅 PLC 客户端；peer SYNC_ONLY 无需投递。 */
+                if (g_vsoa) rtdbd_vsoa_adapter_notify_write(g_vsoa, &lw, &meta);
+#endif
+            }
+        }
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
+static uint16_t embed_read_one(uint32_t point_id, rtdbd_get_resp_t* out)
+{
+    uint8_t buf[sizeof(rtdbd_get_resp_t)];
+    size_t len = 0;
+    uint16_t st = rtdbd_dispatch_get(g_h, point_id, buf, sizeof(buf), &len);
+    uint16_t rc = embed_result_from_st(st);
+    if (rc == RTDBD_EMBED_RESULT_OK && len == sizeof(rtdbd_get_resp_t)) {
+        memcpy(out, buf, sizeof(*out));
+    } else if (rc == RTDBD_EMBED_RESULT_OK) {
+        rc = RTDBD_EMBED_RESULT_INTERNAL;
+    }
+    return rc;
+}
+
+int rtdbd_embed_read(rtdbd_runtime_t* rt, uint32_t point_id,
+                     rtdbd_get_resp_t* out)
+{
+    if (!rt || !out) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    memset(out, 0, sizeof(*out));
+    return embed_read_one(point_id, out);
+}
+
+int rtdbd_embed_batch_read(rtdbd_runtime_t* rt, const uint32_t* point_ids,
+                           size_t count, rtdbd_get_resp_t* out,
+                           uint16_t* out_status)
+{
+    if (!rt || !point_ids || !out || !out_status) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    if (count == 0u || count > RTDBD_BATCH_MAX || count > g_max_batch) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        memset(&out[i], 0, sizeof(out[i]));
+        out_status[i] = embed_read_one(point_ids[i], &out[i]);
+        if (out_status[i] != RTDBD_EMBED_RESULT_OK) {
+            memset(&out[i], 0, sizeof(out[i]));
+        }
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
+int rtdbd_embed_list(rtdbd_runtime_t* rt, uint32_t partition, uint32_t offset,
+                     rtdbd_point_info_t* out, size_t cap,
+                     size_t* out_count, uint32_t* next_offset)
+{
+    if (!rt || !out || !out_count || !next_offset || cap == 0u ||
+        cap > (size_t)UINT32_MAX) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    uint32_t oc = 0u;
+    uint32_t next = g_max_points;
+    uint16_t st = rtdbd_dispatch_list_page(g_h, &g_conf, partition, offset,
+                                           g_max_points, out, (uint32_t)cap,
+                                           &oc, &next);
+    *out_count = (size_t)oc;
+    *next_offset = (next >= g_max_points) ? RTDBD_EMBED_CURSOR_END : next;
+    return embed_result_from_st(st);
+}
+
+int rtdbd_embed_get_meta(rtdbd_runtime_t* rt, uint32_t point_id,
+                         rtdbd_meta_payload_t* out)
+{
+    if (!rt || !out) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    memset(out, 0, sizeof(*out));
+    indurtdb_point_t pt;
+    if (indurtdb_h_read_point(g_h, point_id, &pt) != 0 || pt.name[0] == '\0') {
+        return RTDBD_EMBED_RESULT_NOT_FOUND;
+    }
+    uint16_t st = rtdbd_dispatch_meta(g_h, point_id, out);
+    return embed_result_from_st(st);
+}
+
+int rtdbd_embed_find_by_name(rtdbd_runtime_t* rt, uint32_t partition,
+                             const char* name, uint32_t* out_point_id)
+{
+    if (!rt || !name || !out_point_id || name[0] == '\0') {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    if (strnlen(name, RTDBD_EMBED_NAME_MAX) >= RTDBD_EMBED_NAME_MAX) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    uint16_t st = rtdbd_dispatch_find(g_h, &g_conf, partition, name, out_point_id);
+    return embed_result_from_st(st);
+}
+
+/* ---- issue #44：程序化点表注册与预启动旧段目录校验 ---- */
+
+static void def_fill_from_point(rtdbd_embed_point_def_t* d, uint32_t id,
+                                const indurtdb_point_t* pt)
+{
+    memset(d, 0, sizeof(*d));
+    d->point_id  = id;
+    d->partition = pt->partition;
+    d->type      = pt->type;
+    d->access    = pt->access;
+    embed_copy_name(d->name, pt->name);
+}
+
+static uint32_t catalog_hash_key(uint32_t partition, const char* name)
+{
+    uint32_t h = 0x811C9DC5u;
+    for (int i = 0; i < 4; ++i) {
+        h ^= (uint32_t)((partition >> (8 * i)) & 0xFFu);
+        h *= 0x01000193u;
+    }
+    const unsigned char* p = (const unsigned char*)name;
+    for (; p && *p; ++p) {
+        h ^= (uint32_t)(*p);
+        h *= 0x01000193u;
+    }
+    h ^= h >> 16;
+    h *= 0x01000193u;
+    h ^= h >> 13;
+    h *= 0x01000193u;
+    return h;
+}
+
+/* 校验期望/注册批次定义：字段、容量、分区白名单、批内 ID/名称唯一、ID 连续。
+ * 成功返回 OK；失败返回结果码（调用方不做任何落库）。 */
+static int catalog_validate_defs(const rtdbd_embed_point_def_t* defs, size_t count)
+{
+    if (count == 0u) return RTDBD_EMBED_RESULT_OK;
+    if (!defs) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (count > (size_t)g_max_points) return RTDBD_EMBED_RESULT_INVALID_ARG;
+
+    size_t id_bytes = ((size_t)g_max_points + 7u) / 8u;
+    uint8_t* id_seen = (uint8_t*)calloc(id_bytes ? id_bytes : 1u, 1u);
+    if (!id_seen) return RTDBD_EMBED_RESULT_INTERNAL;
+
+    uint32_t hcap = 8u;
+    while ((uint64_t)hcap < (uint64_t)count * 2ull) {
+        if (hcap > 0x40000000u) {
+            free(id_seen);
+            return RTDBD_EMBED_RESULT_FULL;
+        }
+        hcap <<= 1u;
+    }
+    uint32_t* htab = (uint32_t*)malloc((size_t)hcap * sizeof(uint32_t));
+    if (!htab) {
+        free(id_seen);
+        return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+    memset(htab, 0xFF, (size_t)hcap * sizeof(uint32_t)); /* UINT32_MAX = 空 */
+
+    int err = RTDBD_EMBED_RESULT_OK;
+    uint32_t min_id = 0u, max_id = 0u;
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_point_def_t* d = &defs[i];
+        size_t nlen = strnlen(d->name, RTDBD_EMBED_NAME_MAX);
+        if (nlen == 0u || nlen >= RTDBD_EMBED_NAME_MAX) {
+            err = RTDBD_EMBED_RESULT_INVALID_ARG;
+            break;
+        }
+        if (d->type > RTDBD_TYPE_FLOAT ||
+            (d->access != INDURTDB_ACCESS_READ_ONLY &&
+             d->access != INDURTDB_ACCESS_READ_WRITE)) {
+            err = RTDBD_EMBED_RESULT_INVALID_ARG;
+            break;
+        }
+        if (d->point_id >= g_max_points) {
+            err = RTDBD_EMBED_RESULT_INVALID_ARG;
+            break;
+        }
+        if (!rtdbd_conf_partition_allowed(&g_conf, d->partition)) {
+            err = RTDBD_EMBED_RESULT_DENIED;
+            break;
+        }
+        if (id_seen[d->point_id >> 3] & (uint8_t)(1u << (d->point_id & 7u))) {
+            err = RTDBD_EMBED_RESULT_DUPLICATE;
+            break;
+        }
+        id_seen[d->point_id >> 3] |= (uint8_t)(1u << (d->point_id & 7u));
+        if (i == 0u) {
+            min_id = max_id = d->point_id;
+        } else {
+            if (d->point_id < min_id) min_id = d->point_id;
+            if (d->point_id > max_id) max_id = d->point_id;
+        }
+
+        uint32_t h = catalog_hash_key(d->partition, d->name) & (hcap - 1u);
+        bool name_dup = false;
+        for (uint32_t probe = 0; probe < hcap; ++probe) {
+            uint32_t slot = (h + probe) & (hcap - 1u);
+            if (htab[slot] == UINT32_MAX) {
+                htab[slot] = (uint32_t)i;
+                break;
+            }
+            const rtdbd_embed_point_def_t* prev = &defs[htab[slot]];
+            if (prev->partition == d->partition &&
+                strncmp(prev->name, d->name, RTDBD_EMBED_NAME_MAX) == 0) {
+                name_dup = true;
+                break;
+            }
+        }
+        if (name_dup) {
+            err = RTDBD_EMBED_RESULT_DUPLICATE;
+            break;
+        }
+    }
+    if (err == RTDBD_EMBED_RESULT_OK && count > 0u) {
+        if ((uint64_t)max_id - (uint64_t)min_id + 1ull != (uint64_t)count) {
+            err = RTDBD_EMBED_RESULT_INVALID_ARG; /* ID 不连续 */
+        }
+    }
+    free(htab);
+    free(id_seen);
+    return err;
+}
+
+int rtdbd_embed_catalog_scan(rtdbd_runtime_t* rt, uint32_t start_offset,
+                             rtdbd_embed_point_def_t* out, size_t cap,
+                             size_t* out_count, uint32_t* next_offset)
+{
+    if (!rt || !out || !out_count || !next_offset || cap == 0u) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    *out_count = 0u;
+    if (start_offset >= g_max_points) {
+        *next_offset = RTDBD_EMBED_CURSOR_END;
+        return RTDBD_EMBED_RESULT_OK;
+    }
+    size_t n = 0u;
+    uint32_t id = start_offset;
+    for (; id < g_max_points && n < cap; ++id) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, id, &pt) != 0) continue;
+        if (pt.name[0] == '\0') continue;
+        def_fill_from_point(&out[n], id, &pt);
+        ++n;
+    }
+    *out_count = n;
+    /* 页满时向后探测下一个命名点，精确返回下一游标或 CURSOR_END。 */
+    while (id < g_max_points) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, id, &pt) == 0 && pt.name[0] != '\0') {
+            break;
+        }
+        ++id;
+    }
+    *next_offset = (id >= g_max_points) ? RTDBD_EMBED_CURSOR_END : id;
+    return RTDBD_EMBED_RESULT_OK;
+}
+
+static void catalog_emit_diff(rtdbd_embed_catalog_diff_t* diffs, size_t cap,
+                              size_t* total, const rtdbd_embed_catalog_diff_t* d)
+{
+    if (diffs && *total < cap) diffs[*total] = *d;
+    (*total)++;
+}
+
+int rtdbd_embed_catalog_validate(rtdbd_runtime_t* rt,
+                                 const rtdbd_embed_point_def_t* expected,
+                                 size_t expected_count,
+                                 rtdbd_embed_catalog_diff_t* diffs,
+                                 size_t diffs_cap,
+                                 size_t* out_diff_count)
+{
+    if (!rt || !out_diff_count || (diffs_cap > 0u && !diffs)) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    *out_diff_count = 0u;
+
+    int verr = catalog_validate_defs(expected, expected_count);
+    if (verr != RTDBD_EMBED_RESULT_OK) return verr;
+
+    uint32_t* by_id = NULL;
+    if (expected_count > 0u) {
+        by_id = (uint32_t*)malloc((size_t)g_max_points * sizeof(uint32_t));
+        if (!by_id) return RTDBD_EMBED_RESULT_INTERNAL;
+        memset(by_id, 0xFF, (size_t)g_max_points * sizeof(uint32_t));
+        for (size_t i = 0; i < expected_count; ++i) {
+            by_id[expected[i].point_id] = (uint32_t)i;
+        }
+    }
+
+    size_t total = 0u;
+    for (uint32_t id = 0; id < g_max_points; ++id) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, id, &pt) != 0) continue;
+        if (pt.name[0] == '\0') continue;
+
+        rtdbd_embed_catalog_diff_t d;
+        memset(&d, 0, sizeof(d));
+        def_fill_from_point(&d.actual, id, &pt);
+        uint32_t idx = by_id ? by_id[id] : UINT32_MAX;
+        if (idx == UINT32_MAX) {
+            d.kind = RTDBD_EMBED_CATALOG_DIFF_EXTRA;
+            catalog_emit_diff(diffs, diffs_cap, &total, &d);
+            continue;
+        }
+        if (by_id) by_id[id] = UINT32_MAX; /* 标记期望项已匹配/已比较 */
+        const rtdbd_embed_point_def_t* e = &expected[idx];
+        d.expected = *e;
+        uint8_t fields = 0;
+        if (strncmp(d.actual.name, e->name, RTDBD_EMBED_NAME_MAX) != 0) {
+            fields |= (uint8_t)RTDBD_EMBED_DIFF_F_NAME;
+        }
+        if (d.actual.type != e->type) {
+            fields |= (uint8_t)RTDBD_EMBED_DIFF_F_TYPE;
+        }
+        if (d.actual.access != e->access) {
+            fields |= (uint8_t)RTDBD_EMBED_DIFF_F_ACCESS;
+        }
+        if (d.actual.partition != e->partition) {
+            fields |= (uint8_t)RTDBD_EMBED_DIFF_F_PARTITION;
+        }
+        if (fields != 0u) {
+            d.kind = RTDBD_EMBED_CATALOG_DIFF_MISMATCH;
+            d.fields = fields;
+            catalog_emit_diff(diffs, diffs_cap, &total, &d);
+        }
+    }
+
+    if (by_id) {
+        for (uint32_t id = 0; id < g_max_points; ++id) {
+            if (by_id[id] == UINT32_MAX) continue;
+            rtdbd_embed_catalog_diff_t d;
+            memset(&d, 0, sizeof(d));
+            d.kind = RTDBD_EMBED_CATALOG_DIFF_MISSING;
+            d.expected = expected[by_id[id]];
+            catalog_emit_diff(diffs, diffs_cap, &total, &d);
+        }
+        free(by_id);
+    }
+
+    *out_diff_count = total;
+    return (total > diffs_cap) ? RTDBD_EMBED_RESULT_BUFFER_TOO_SMALL
+                               : RTDBD_EMBED_RESULT_OK;
+}
+
+int rtdbd_embed_catalog_register(rtdbd_runtime_t* rt,
+                                 const rtdbd_embed_point_def_t* defs,
+                                 size_t count)
+{
+    if (!rt) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!rt->prepared) {
+        if (rt->started && !rt->stopped) return RTDBD_EMBED_RESULT_STATE;
+        return RTDBD_EMBED_RESULT_NOT_READY;
+    }
+    if (rt->stopped || !g_h) return RTDBD_EMBED_RESULT_STATE;
+    if (count == 0u) return RTDBD_EMBED_RESULT_OK;
+    if (!defs) return RTDBD_EMBED_RESULT_INVALID_ARG;
+
+    int verr = catalog_validate_defs(defs, count);
+    if (verr != RTDBD_EMBED_RESULT_OK) return verr;
+
+    /* 与旧段冲突预校验（全部通过后才落库，确保零副作用） */
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_point_def_t* d = &defs[i];
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, d->point_id, &pt) != 0) {
+            return RTDBD_EMBED_RESULT_INTERNAL;
+        }
+        if (pt.name[0] != '\0') return RTDBD_EMBED_RESULT_DUPLICATE;
+        uint32_t existing = 0u;
+        int frc = indurtdb_h_find_by_name_in(g_h, d->partition, d->name, &existing);
+        if (frc == INDURTDB_OK) return RTDBD_EMBED_RESULT_DUPLICATE;
+        if (frc == INDURTDB_ERR_BUSY) return RTDBD_EMBED_RESULT_BUSY;
+        if (frc != INDURTDB_ERR_NOT_FOUND) return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_point_def_t* d = &defs[i];
+        int rc = indurtdb_h_create_point_in(g_h, d->partition, d->point_id,
+                                            d->name, (int)d->type, (int)d->access);
+        if (rc == INDURTDB_OK) continue;
+        /* 落库阶段意外失败：逆序回滚本批已创建点（prepared 阶段 delta 未启用） */
+        for (size_t j = i; j > 0u; --j) {
+            const rtdbd_embed_point_def_t* done = &defs[j - 1u];
+            (void)indurtdb_h_delete_point_in(g_h, done->partition, done->point_id);
+        }
+        if (rc == INDURTDB_ERR_FULL) return RTDBD_EMBED_RESULT_FULL;
+        if (rc == INDURTDB_ERR_BUSY) return RTDBD_EMBED_RESULT_BUSY;
+        if (rc == INDURTDB_ERR_ARG)  return RTDBD_EMBED_RESULT_INVALID_ARG;
+        return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
 int rtdbd_embed_health(const rtdbd_runtime_t* rt, rtdbd_health_t* out)
 {
-    if (!rt || rt != g_active_rt || !rt->started || rt->stopped) {
+    if (!rt || rt != g_active_rt || rt->stopped) {
         return RTDBD_EMBED_ERR_ARG;
     }
+    if (!rt->started) return RTDBD_EMBED_ERR_STATE; /* prepared 尚未启动 */
     int health = rtdbd_self_check_core(g_h);
     bool conn_table_ok = (conn_table_check(g_conns, (int)g_max_clients) == 0);
     if (!conn_table_ok && health != RTDBD_HEALTH_UNHEALTHY) {
@@ -3255,9 +3982,10 @@ int rtdbd_embed_health(const rtdbd_runtime_t* rt, rtdbd_health_t* out)
 
 int rtdbd_embed_dump_stats(rtdbd_runtime_t* rt, const char* path)
 {
-    if (!rt || rt != g_active_rt || !rt->started || rt->stopped) {
+    if (!rt || rt != g_active_rt || rt->stopped) {
         return RTDBD_EMBED_ERR_ARG;
     }
+    if (!rt->started) return RTDBD_EMBED_ERR_STATE; /* prepared 尚未启动 */
     const char* out_path = (path && path[0]) ? path : g_stats_file;
     if (!out_path || !out_path[0]) return RTDBD_EMBED_ERR_ARG;
     if (rtdbd_self_check() != RTDBD_HEALTH_UNHEALTHY &&
@@ -3280,11 +4008,16 @@ int rtdbd_embed_dump_stats(rtdbd_runtime_t* rt, const char* path)
 int rtdbd_embed_stop(rtdbd_runtime_t* rt, bool keep_shm)
 {
     if (!rt) return RTDBD_EMBED_ERR_ARG;
+    /* 单例运行时只接受本库句柄，避免对任意非空指针解引用（#44 评审 P2-6）。 */
+    if (rt != &g_rt_obj) return RTDBD_EMBED_ERR_ARG;
     if (rt->stopped) return RTDBD_EMBED_OK; /* 幂等 */
-    if (rt != g_active_rt || !rt->started) return RTDBD_EMBED_ERR_STATE;
-    runtime_teardown(keep_shm, true);
-    rt->started = false;
-    rt->stopped = true;
+    if (rt != g_active_rt || (!rt->prepared && !rt->started)) {
+        return RTDBD_EMBED_ERR_STATE;
+    }
+    runtime_teardown(keep_shm, rt->started);
+    rt->prepared = false;
+    rt->started  = false;
+    rt->stopped  = true;
     if (g_active_rt == rt) g_active_rt = NULL;
     return RTDBD_EMBED_OK;
 }
@@ -3292,12 +4025,16 @@ int rtdbd_embed_stop(rtdbd_runtime_t* rt, bool keep_shm)
 void rtdbd_embed_destroy(rtdbd_runtime_t* rt)
 {
     if (!rt) return;
-    if (rt == g_active_rt && rt->started && !rt->stopped) {
-        (void)rtdbd_embed_stop(rt, false);
+    if (rt == g_active_rt && (rt->prepared || (rt->started && !rt->stopped))) {
+        /* prepared 时若挂接既有段则保段（避免误删旧段）；新段/运行中按原语义清理。 */
+        bool keep = rt->prepared ? rt->segment_existed : false;
+        (void)rtdbd_embed_stop(rt, keep);
     }
     if (rt == &g_rt_obj) {
+        rt->prepared = false;
         rt->started = false;
         rt->stopped = false;
+        rt->segment_existed = false;
         rt->log_fn = NULL;
         rt->log_ctx = NULL;
         rt->change_fn = NULL;

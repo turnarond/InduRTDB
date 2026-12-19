@@ -7,6 +7,17 @@ All notable changes to InduRTDB.
 ## [Unreleased] — 全量快照 >10 万点 / 拉取 epoch 钉住 / 点级 LWW / 大表拉取停滞（issue #35 / #36 / #34 / #38）
 
 ### Added
+- **rtdbd_embed 宿主数据面 API（issue #44，ABI v2）**：公共头新增
+  `rtdbd_embed_prepare/start_prepared` 两阶段生命周期（`start` 保持兼容）、
+  `rtdbd_embed_dispatch_write`（单点/批量 ≤1024，7 类型含 STRING ≤31B、uid+partition
+  policy/分区白名单、EURange/epoch/change sink、逐项细分结果与 effective source_ts，
+  数值写同步向 UDS/VSOA 订阅者发 NOTIFY）、`rtdbd_embed_read/batch_read/list/get_meta/
+  find_by_name`、`rtdbd_embed_catalog_scan/validate/register`（旧段全量枚举/差异比对、
+  重名/类型/权限/容量/分区/ID 连续性预校验与零副作用注册）、跨线程 `rtdbd_embed_wakeup`
+  （self-pipe + 轻量锁保护 stop 竞态）、`RTDBD_EMBED_ABI_VERSION=2`/`RTDBD_EMBED_CAP_*`/
+  `rtdbd_embed_capabilities()`；`rtdbd_embed_change_t` 尾部追加 `value_str[32]/source/
+  value_len`（72B，前 32B 偏移不变），区分 dispatch 与 sync apply 来源。不改核心
+  `indurtdb.h` API 计数（仍 118）、UDS/VSOA 协议与共享内存布局/段版本。
 - **rtdbd 可嵌入运行时（issue #42，两种形态并存）**：拆出静态库目标 `rtdbd_embed`
   （别名 `InduRTDB::rtdbd_embed`，安装并纳入 `InduRTDBTargets` 导出）与公共头
   `<rtdbd/rtdbd_embed.h>`；`rtdbd` 可执行退化为薄 CLI（参数解析/supervisor/信号/退出码映射），
@@ -28,6 +39,12 @@ All notable changes to InduRTDB.
   `docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md`（API、线程契约、资源预算实测）。
 
 ### Tests
+- **issue #44 宿主数据面/目录/唤醒/规模（`test_embed_runtime`）**：prepare/prepared 状态、
+  catalog 注册/分页扫描/差异校验/失败零副作用/保段重启、dispatch 写 7 类型（含 string
+  31B/空串/超长/类型错/只读/未注册/越界/策略拒绝/批量部分失败）、read/batch_read/list/
+  get_meta/find_by_name、change 事件 string/source/value_len、UDS 订阅通知、wakeup 打断
+  长 poll 与 stop 后错误、prepared destroy 保段、ABI/结构/能力位、262144 点规模注册+
+  校验+全量批量写+事件计数；`test_c_snapshot_apply` 增 string + sync apply 来源断言。
 - 新增 `tests/integration/test_embed_runtime.cpp`（UDS PING/HEALTH/LIST/GET/WRITE/BATCH_READ/
   BATCH_WRITE、鉴权拒绝无 change、normalize、keep_shm 重启、连续 8 轮 start/stop fd 泄漏断言、
   log/enable_uds + stdout/stderr 静默断言、SIGPIPE/信号处置、sync YAML 覆盖/非法 self_addr/
@@ -47,6 +64,14 @@ All notable changes to InduRTDB.
 - **UDS BATCH_READ/BATCH_WRITE 非对齐线缆缓冲（issue #42 测试中 UBSan 暴露）**：`count(4B)`
   后紧跟含 `uint64` 的项结构，旧实现直接强转成对齐指针访问（对齐架构/UB 风险）。改为
   逐项 `memcpy` 到对齐局部变量再处理，线缆字节布局与响应顺序不变。
+- **SylixOS 交叉编译 CLI 可移植性（issue #44 验证暴露的 #42 遗留）**：`rtdbd_main.c` 补
+  `<sys/socket.h>`（SylixOS 下 `AF_INET/inet_pton` 需要），并把 supervisor 相关变量/
+  `g_cli_logbuf` 在非 Linux 平台下正确收口，消除 `-Werror` 未使用变量/函数错误；
+  SylixOS aarch64 与 arm32（VSOA=ON）交叉编译 `rtdbd_embed`/`rtdbd` 零警告通过。
+- **attach 容量一致性 fail-closed（issue #44 复核整改）**：`irt_shm_init` attach 既有段时
+  要求请求 `max_points` 与段头记录严格相等（原为“请求更小可挂载”），不一致返回
+  `IRT_SHM_ERR_ARG` 并保留旧段；`indurtdb_h_open` 对应返回 `INDURTDB_ERR_ARG`。避免按小尺寸
+  mmap 却按段头偏移访问索引（issue #31 缺陷 B 缓解），并保证嵌入目录扫描不静默隐藏旧点。
 - **issue #42 独立评审整改（P1/P2）**：`indurtdb_h_detach()` 增加 fork/owner_pid 保护
   （子进程/非 owner 不改写存活父进程段头）；`--sync-self-addr` 在 supervisor 分支前校验，
   YAML `sync.self_addr` 非法按配置错误(2)处理，避免 worker 无限 respawn；嵌入 `vsoa_bind`
