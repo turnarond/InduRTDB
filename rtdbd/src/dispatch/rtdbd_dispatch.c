@@ -246,8 +246,10 @@ uint8_t rtdbd_dispatch_write_ex(indurtdb_t *h, const irt_policy_t *policy,
                                 rtdbd_dispatch_write_result_t *out_res)
 {
     if (!out_res) return RTDBD_DISPATCH_WR_BAD_REQUEST;
-    return dispatch_write_core(h, policy, conf, w, uid, partition, true,
-                               out_meta, out_res);
+    uint8_t st = dispatch_write_core(h, policy, conf, w, uid, partition, true,
+                                     out_meta, out_res);
+    out_res->status = st;
+    return st;
 }
 
 uint16_t rtdbd_dispatch_subscribe_authz(indurtdb_t *h, const irt_policy_t *policy,

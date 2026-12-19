@@ -2474,10 +2474,11 @@ static void runtime_teardown(bool keep_shm, bool graceful)
     runtime_reset_state();
 }
 
-/* start 失败时先尽量保留资源语义（配置/自检失败保留既有段），再复位。 */
+/* start/prepare 失败：既有旧段保留（detach），本次新建段清理（close 删段），再复位。 */
 static int runtime_start_fail(int code)
 {
-    runtime_teardown(true, false);
+    const bool keep_shm = g_rt_obj.segment_existed;
+    runtime_teardown(keep_shm, false);
     g_rt_obj.prepared = false;
     g_rt_obj.started  = false;
     g_rt_obj.stopped  = true;
@@ -3224,6 +3225,10 @@ int rtdbd_embed_poll(rtdbd_runtime_t* rt, int timeout_ms)
         ++nfds;
     }
 #endif
+#ifdef INDURTDB_ENABLE_VSOA
+    /* VSOA 就绪收集循环只处理 VSOA fd 段，不得包含后续追加的 wakeup fd。 */
+    const int vsoa_end = nfds;
+#endif
 
     /* issue #44：wakeup read 端纳入统一 poll；无唤醒时保持既有超时语义。 */
     int wake_idx = -1;
@@ -3333,7 +3338,7 @@ int rtdbd_embed_poll(rtdbd_runtime_t* rt, int timeout_ms)
     if (g_vsoa || g_vsoa_peer || g_connector) {
         fd_set admin_ready, peer_ready, conn_ready;
         FD_ZERO(&admin_ready); FD_ZERO(&peer_ready); FD_ZERO(&conn_ready);
-        for (int i = uds_nfds; i < nfds; ++i) {
+        for (int i = uds_nfds; i < vsoa_end; ++i) {
             if (!(g_fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             int fd = g_fds[i].fd;
             if (FD_ISSET(fd, &conn_rfds)) FD_SET(fd, &conn_ready);

@@ -300,8 +300,9 @@ int rtdbd_embed_wakeup(rtdbd_runtime_t* rt);
 
 /* 优雅停止：排空出站队列、关闭连接与前端、unlink 自己创建的 socket/端口文件；
  * keep_shm=true 时保留共享内存段（indurtdb_h_detach 语义），false 时 owner 关闭删段。
- * 幂等（已停止再次调用返回 OK）；支持 prepared/running 状态；调用后其它 API 返回
- * ERR_ARG/ERR_STATE，需 destroy 后重新 prepare/start。 */
+ * 幂等（已停止再次调用返回 OK）；支持 prepared/running 状态；调用后 poll/health/dump_stats
+ * 返回 ERR_ARG、wakeup 返回 ERR_STATE，数据面/目录 API 返回 RTDBD_EMBED_RESULT_NOT_READY，
+ * 需 destroy 后重新 prepare/start。 */
 int rtdbd_embed_stop(rtdbd_runtime_t* rt, bool keep_shm);
 
 /* 释放运行时句柄（若仍在运行/已 prepare 会先停止；prepared 时若挂接既有段则保段）。 */
@@ -336,7 +337,7 @@ int rtdbd_embed_dispatch_write(rtdbd_runtime_t* rt,
 
 /* 单点读（复用 GET 语义）：7 类型含 STRING；越界/未注册均返回 NOT_FOUND。
  * prepared/running 可调用；错误：INVALID_ARG/NOT_FOUND/INTERNAL/NOT_READY
- * （进入读路径后失败时 out 清零；参数/状态提前返回不清零；元数据读取 BUSY 折叠为 INTERNAL）。 */
+ * （进入读路径后失败时 out 清零；参数/状态提前返回不清零）。 */
 int rtdbd_embed_read(rtdbd_runtime_t* rt, uint32_t point_id,
                      rtdbd_get_resp_t* out);
 
@@ -353,7 +354,7 @@ int rtdbd_embed_list(rtdbd_runtime_t* rt, uint32_t partition, uint32_t offset,
                      rtdbd_point_info_t* out, size_t cap,
                      size_t* out_count, uint32_t* next_offset);
 
-/* 读取点位元数据（32B）；未注册/越界点返回 NOT_FOUND。 */
+/* 读取点位元数据（32B）；未注册/越界点返回 NOT_FOUND；元数据读取 BUSY 折叠为 INTERNAL。 */
 int rtdbd_embed_get_meta(rtdbd_runtime_t* rt, uint32_t point_id,
                          rtdbd_meta_payload_t* out);
 

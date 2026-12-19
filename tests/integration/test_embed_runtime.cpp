@@ -1639,7 +1639,85 @@ TEST(EmbedRuntime, PrepareRejectsCapacityMismatchAndPreservesSegment)
     env.rt = nullptr;
 }
 
+TEST(EmbedRuntime, StartPreparedFailureCleansNewSegmentPreservesExisting)
+{
+    EmbedEnv env("spfailnew");
+    env.cfg.config_path = nullptr;
+    env.cfg.max_points  = 16;
+    std::string missing_sock = g_embed_dir + "/" + env.tag + "_nodir/rtdbd.sock";
+    env.cfg.socket_path = missing_sock.c_str();
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t d = make_def("keep", 0, RTDBD_TYPE_DOUBLE, 3);
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, &d, 1),
+              RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_ERR_GENERAL);
+    int sfd = shm_open(("/indurtdb_" + env.instance).c_str(), O_RDONLY, 0);
+    EXPECT_LT(sfd, 0) << "start_prepared 失败须清理本次新建段";
+    if (sfd >= 0) close(sfd);
+    rtdbd_embed_destroy(env.rt);
+    env.rt = nullptr;
+
+    /* 既有旧段：start_prepared 失败必须保留（与 keep_shm 语义一致） */
+    EmbedEnv old("spfailold");
+    old.cfg.config_path = nullptr;
+    old.cfg.max_points  = 16;
+    ASSERT_EQ(rtdbd_embed_prepare(&old.cfg, &old.rt), RTDBD_EMBED_OK);
+    ASSERT_EQ(rtdbd_embed_catalog_register(old.rt, &d, 1),
+              RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_stop(old.rt, true), RTDBD_EMBED_OK);
+    rtdbd_embed_destroy(old.rt);
+    old.rt = nullptr;
+
+    std::string missing_sock2 = g_embed_dir + "/" + old.tag + "_nodir/rtdbd.sock";
+    old.cfg.socket_path = missing_sock2.c_str();
+    ASSERT_EQ(rtdbd_embed_prepare(&old.cfg, &old.rt), RTDBD_EMBED_OK);
+    EXPECT_EQ(rtdbd_embed_start_prepared(old.rt), RTDBD_EMBED_ERR_GENERAL);
+    int sfd2 = shm_open(("/indurtdb_" + old.instance).c_str(), O_RDONLY, 0);
+    ASSERT_GE(sfd2, 0) << "start_prepared 失败必须保留既有旧段";
+    close(sfd2);
+    rtdbd_embed_destroy(old.rt);
+    old.rt = nullptr;
+}
+
 #ifdef INDURTDB_ENABLE_VSOA
+TEST(EmbedRuntime, VsoaWakeupWithHighFdDoesNotTouchVsoaReadySets)
+{
+    EmbedEnv env("vsoahighfd");
+    env.cfg.config_path = nullptr;
+    env.cfg.enable_uds = false;
+    env.cfg.enable_vsoa_admin = true;
+    env.cfg.vsoa_port = 0;
+    env.cfg.max_points = 16;
+
+    std::vector<int> reserve;
+    while (true) {
+        int fd = open("/dev/null", O_RDONLY);
+        if (fd < 0) break;
+        reserve.push_back(fd);
+        if (fd >= FD_SETSIZE + 8) break;
+    }
+    uint64_t cap = rtdbd_embed_capabilities(nullptr);
+    ASSERT_NE(cap & RTDBD_EMBED_CAP_VSOA_ADMIN, 0u);
+    ASSERT_FALSE(reserve.empty());
+    ASSERT_GE(reserve.back(), FD_SETSIZE + 8) << "无法预留高编号 fd";
+
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    int rc = rtdbd_embed_start_prepared(env.rt);
+    if (rc != RTDBD_EMBED_OK) {
+        for (int fd : reserve) close(fd);
+        rtdbd_embed_destroy(env.rt);
+        env.rt = nullptr;
+        FAIL() << "high-fd VSOA start_prepared failed: " << rc;
+    }
+    /* wakeup fd 此时 > FD_SETSIZE；触发 POLLIN 后 VSOA 就绪收集循环不得越界访问 fd_set。 */
+    ASSERT_EQ(rtdbd_embed_wakeup(env.rt), RTDBD_EMBED_OK);
+    EXPECT_EQ(rtdbd_embed_poll(env.rt, 200), RTDBD_EMBED_OK);
+    ASSERT_EQ(rtdbd_embed_stop(env.rt, false), RTDBD_EMBED_OK);
+    rtdbd_embed_destroy(env.rt);
+    env.rt = nullptr;
+    for (int fd : reserve) close(fd);
+}
+
 TEST(EmbedRuntime, VsoaPrepareDoesNotBindUntilStartPrepared)
 {
     EmbedEnv env("vsoaprep");

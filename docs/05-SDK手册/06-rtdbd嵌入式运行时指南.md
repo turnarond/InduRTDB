@@ -186,7 +186,7 @@ sync:
   **并发约束**：detach 与后续 attach 须串行（旧 runtime/句柄释放后新进程再 attach），
   不做无协调并发接管；fork 子进程调用 detach 按非 owner 处理，不修改父进程段头。
 - `rtdbd_embed_stop(rt, false)`：若本运行时是 owner，关闭时删除段；非 owner 只解除映射。
-- 启动失败路径同样保留既有段（与 CLI fail-fast 退出码 2/4 保段一致）。
+- 启动/启动两阶段失败：既有旧段保留（detach），本次新建段清理删除（同 `stop(false)`）。
 - 启动时若检测到遗留奇数 `write_seq`，由既有 shm 逻辑推进为偶数后再使用。
 - `stop` 幂等：已停止句柄再次 `stop` 返回 `RTDBD_EMBED_OK`；生命周期间接 API（poll/health/
   dump_stats）对已停止句柄返回 `RTDBD_EMBED_ERR_ARG`，数据面/目录 API 返回
@@ -195,8 +195,8 @@ sync:
 - **两阶段生命周期（issue #44）**：`prepare` 成功进入 prepared 状态（`poll/health/dump_stats`
   返回 `ERR_STATE`，数据面只读与目录 scan/validate/register 可用，dispatch 写返回
   `RTDBD_EMBED_RESULT_NOT_READY`）；`start_prepared` 成功进入 running 并失效 prepared。
-  失败路径保留既有 shm 段；句柄需重新 `prepare`。`destroy` 在 prepared 状态对既有旧段
-  按 `keep_shm=true` 保段，对新段清理。
+  失败路径清理并保留既有旧段（本次新建段删除）；句柄需重新 `prepare`。`destroy` 在
+  prepared 状态对既有旧段按 `keep_shm=true` 保段，对新段清理。
 - `indurtdb_h_detach(indurtdb_t *h)` 是 v2 公共 API（见 `03-C-API参考手册`），v1
   `indurtdb_detach()` 委托之；公开 API 计数为 118 = 62 + 56。
 
@@ -214,7 +214,7 @@ sync:
    `catalog_validate` 与期望目录全量比对；确认后调用 `catalog_register` 批量注册新点。
 3. **`rtdbd_embed_start_prepared(rt)`**：才执行 YAML `points:` 加载、delta 回放/启用、
    配置校验与自检，随后启动 UDS/VSOA 前端、连接池、定时器与 wakeup 管道，进入 **running**。
-   失败路径清理并保留既有 shm 段，句柄不可继续使用。
+   失败路径清理并保留既有旧段（本次新建段删除），句柄不可继续使用。
 4. `rtdbd_embed_start(cfg, &rt)` 等价于 `prepare + start_prepared`，保持 #43 调用兼容。
 
 顺序与边界：
@@ -415,7 +415,7 @@ typedef struct {
   不同分区），`cap>0`，`next_offset=RTDBD_EMBED_CURSOR_END` 表示结束；prepared/running 可调。
 - **`rtdbd_embed_catalog_validate`**：先校验期望目录（规则同 register，失败返回
   `INVALID_ARG/DENIED/DUPLICATE` 且 `out_diff_count=0`），再与旧段全量比对：按 ID 对齐，
-  旧段多出→`EXTRA`、期望缺失→`MISSING`、同 ID 字段差异→`MISMATCH`（`fields` 位掩码
+  旧段多出→`EXTRA`、旧段缺失（期望存在）→`MISSING`、同 ID 字段差异→`MISMATCH`（`fields` 位掩码
   `RTDBD_EMBED_DIFF_F_NAME/TYPE/ACCESS/PARTITION`）。差异总数写入 `out_diff_count`；
   最多写 `diffs_cap` 条，总数超过时返回 `BUFFER_TOO_SMALL`（前 `diffs_cap` 条已写），
   `diffs=NULL, diffs_cap=0` 可用于仅查询总数。
@@ -463,6 +463,8 @@ uint64_t rtdbd_embed_capabilities(const rtdbd_runtime_t *rt);
 ```c
 #include <rtdbd/rtdbd_embed.h>
 #include <pthread.h>
+#include <stdio.h>
+#include <string.h>
 
 static uint64_t g_changes = 0;
 static void on_change(void *ctx, const rtdbd_embed_change_t *ev)

@@ -64,6 +64,10 @@ All notable changes to InduRTDB.
 - **UDS BATCH_READ/BATCH_WRITE 非对齐线缆缓冲（issue #42 测试中 UBSan 暴露）**：`count(4B)`
   后紧跟含 `uint64` 的项结构，旧实现直接强转成对齐指针访问（对齐架构/UB 风险）。改为
   逐项 `memcpy` 到对齐局部变量再处理，线缆字节布局与响应顺序不变。
+- **issue #44 合入前评审整改**：`rtdbd_embed_poll` 在 ON 构建仅对 VSOA fd 段做就绪收集，
+  排除后追加的 wakeup fd（避免 `fd >= FD_SETSIZE` 时越界访问 `fd_set`）；`prepare/start`
+  失败时保留既有旧段但清理本次新建段；`rtdbd_dispatch_write_ex` 失败时同步写回
+  `out_res->status`；修正 `rtdbd_embed_stop/read` 注释、指南 `MISSING` 语义与完整示例头文件。
 - **SylixOS 交叉编译 CLI 可移植性（issue #44 验证暴露的 #42 遗留）**：`rtdbd_main.c` 补
   `<sys/socket.h>`（SylixOS 下 `AF_INET/inet_pton` 需要），并把 supervisor 相关变量/
   `g_cli_logbuf` 在非 Linux 平台下正确收口，消除 `-Werror` 未使用变量/函数错误；
