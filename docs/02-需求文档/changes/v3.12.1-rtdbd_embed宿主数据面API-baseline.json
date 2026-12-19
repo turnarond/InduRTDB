@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-19T06:20:34.199376+00:00",
+  "capturedAtNs": 1797661234199376092,
+  "artifacts": [
+    {
+      "path": "v3.12.1-rtdbd_embed宿主数据面API.md",
+      "md5": "9a2ab7c636d00580c26aea247781be71",
+      "size": 9256,
+      "mtimeNs": 1797661231685793103,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/include/rtdbd/rtdbd_embed.h",
+      "md5": "f0ee5a989bf9409bf661e7ed9be843f7",
+      "size": 8244,
+      "mtimeNs": 1797657474767462387,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/rtdbd.c",
+      "md5": "10234e19a725578c77193eb708fab690",
+      "size": 139057,
+      "mtimeNs": 1797657474770686048,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/dispatch/rtdbd_dispatch.c",
+      "md5": "a6f12e54f11cfa4296207a34a06f4bed",
+      "size": 18446,
+      "mtimeNs": 1797657474768958429,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/dispatch/rtdbd_dispatch.h",
+      "md5": "ec0c3f80a27e31b5fd9dd8a11e0383c3",
+      "size": 10808,
+      "mtimeNs": 1795683427089072650,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/rtdbd_sink.c",
+      "md5": "8017bfb9a29353d81f9ecfd553ce49e9",
+      "size": 614,
+      "mtimeNs": 1797657474771687514,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/rtdbd_sink.h",
+      "md5": "dc5c4c776c56b1107411ad894571d620",
+      "size": 693,
+      "mtimeNs": 1797657474771782365,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/cluster/rtdbd_snapshot_apply.c",
+      "md5": "2685ad18000de87257faf0ae1e7b8f17",
+      "size": 6007,
+      "mtimeNs": 1797657474768541614,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/integration/test_embed_runtime.cpp",
+      "md5": "4c147462bfc67019afa926f481072e5a",
+      "size": 26114,
+      "mtimeNs": 1797657474775573851,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/unit/test_c_snapshot_apply.cpp",
+      "md5": "e753d7f6bd195fde84bf710c496b2eae",
+      "size": 19590,
+      "mtimeNs": 1797657474776654438,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/unit/test_c_dispatch.cpp",
+      "md5": "3b81ed4f94eb64ae4a139fd01d24a31c",
+      "size": 17073,
+      "mtimeNs": 1797651456167131970,
+      "birthNs": null
+    },
+    {
+      "path": "../../../scripts/verify_consume.sh",
+      "md5": "aa89d5497d3bc579791bf79c698ffda0",
+      "size": 2618,
+      "mtimeNs": 1797657474774167477,
+      "birthNs": null
+    },
+    {
+      "path": "../../05-SDK手册/06-rtdbd嵌入式运行时指南.md",
+      "md5": "b4763a66446be111c166bd560b152143",
+      "size": 16501,
+      "mtimeNs": 1797657474765555914,
+      "birthNs": null
+    }
+  ]
+}

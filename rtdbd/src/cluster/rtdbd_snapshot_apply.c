@@ -110,18 +110,8 @@ bool rtdbd_snapshot_apply(indurtdb_t *h, const uint32_t *point_ids,
             } else {
                 ++done;
                 if (rtdbd_sink_active()) {
-                    indurtdb_point_t after;
-                    if (indurtdb_h_read_point(h, point_ids[i], &after) == 0) {
-                        rtdbd_embed_change_t ev;
-                        memset(&ev, 0, sizeof(ev));
-                        ev.point_id     = point_ids[i];
-                        ev.type         = after.type;
-                        ev.quality      = after.quality;
-                        memcpy(&ev.value_bits, &after.value, sizeof(ev.value_bits));
-                        ev.timestamp_ns = after.timestamp_ns;
-                        ev.source_ts_ns = after.source_timestamp_ns;
-                        rtdbd_sink_emit(&ev);
-                    }
+                    rtdbd_sink_emit_point(h, point_ids[i],
+                                          RTDBD_EMBED_CHANGE_SRC_SYNC_APPLY);
                 }
             }
         }

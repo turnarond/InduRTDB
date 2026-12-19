@@ -415,6 +415,39 @@ TEST_F(SnapshotApplyTest, SinkEmitsAppliedPointsAndSkipsLwwSkipped)
     EXPECT_EQ(v, 777);
     EXPECT_EQ(cap.events[0].source_ts_ns, 5000u);
     EXPECT_GT(cap.events[0].timestamp_ns, 0u);
+    EXPECT_EQ(cap.events[0].source, (uint8_t)RTDBD_EMBED_CHANGE_SRC_SYNC_APPLY);
+    EXPECT_EQ(cap.events[0].value_str[0], '\0');
+    EXPECT_EQ(cap.events[0].value_len, 0u);
+}
+
+// issue #44：同步 apply 的变更事件携带 string 值与 sync apply 来源。
+TEST_F(SnapshotApplyTest, SinkCarriesStringValueAndSyncApplySource)
+{
+    SnapshotSinkCapture cap;
+    rtdbd_sink_set(snapshot_sink_cb, &cap);
+
+    const uint32_t sid = 20u;
+    ASSERT_EQ(indurtdb_h_create_point(h, sid, "strp", INDURTDB_TYPE_STRING,
+                                      INDURTDB_ACCESS_READ_WRITE), 0);
+    uint32_t in_ids[1] = { sid };
+    indurtdb_point_t in[1];
+    memset(in, 0, sizeof(in));
+    in[0].type = INDURTDB_TYPE_STRING;
+    in[0].quality = INDURTDB_QUALITY_GOOD;
+    strncpy(in[0].value.str, "sync-string", sizeof(in[0].value.str) - 1u);
+    in[0].source_timestamp_ns = 7000u;
+
+    uint32_t applied = 0, failed = 0;
+    ASSERT_TRUE(rtdbd_snapshot_apply(h, in_ids, in, 1u, 2u, &applied, &failed));
+    EXPECT_EQ(applied, 1u);
+    ASSERT_EQ(cap.events.size(), 1u);
+    EXPECT_EQ(cap.events[0].point_id, sid);
+    EXPECT_EQ(cap.events[0].type, (uint8_t)INDURTDB_TYPE_STRING);
+    EXPECT_STREQ(cap.events[0].value_str, "sync-string");
+    EXPECT_EQ(cap.events[0].value_len, (uint8_t)11);
+    EXPECT_EQ(cap.events[0].value_bits, 0u);
+    EXPECT_EQ(cap.events[0].source, (uint8_t)RTDBD_EMBED_CHANGE_SRC_SYNC_APPLY);
+    EXPECT_EQ(cap.events[0].source_ts_ns, 7000u);
 }
 
 TEST_F(SnapshotApplyTest, SinkSilentOnStaleAndUnregisteredRejection)

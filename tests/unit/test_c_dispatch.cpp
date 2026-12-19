@@ -394,6 +394,55 @@ TEST(Dispatch, SuccessfulWriteAdvancesEpochFailedDoesNot)
     indurtdb_h_close(h);
 }
 
+TEST(Dispatch, WriteExFailureReportsStatus)
+{
+    rtdbd_dispatch_write_result_t res;
+    std::memset(&res, 0xAB, sizeof(res));
+    uint8_t st = rtdbd_dispatch_write_ex(nullptr, nullptr, nullptr, nullptr,
+                                         1000u, 0u, nullptr, &res);
+    EXPECT_EQ(st, RTDBD_DISPATCH_WR_BAD_REQUEST);
+    EXPECT_EQ(res.status, RTDBD_DISPATCH_WR_BAD_REQUEST)
+        << "失败返回时 out_res.status 不得残留 OK";
+
+    indurtdb_cfg_t cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.max_points = 16;
+    cfg.max_subscribers = 4;
+    char inst[64];
+    std::snprintf(inst, sizeof(inst), "dispatch_wex_%d", static_cast<int>(getpid()));
+    indurtdb_t *h = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&h, inst, &cfg), 0);
+
+    char policy_path[128];
+    std::snprintf(policy_path, sizeof(policy_path),
+                  "/tmp/indurtdb_dispatch_wex_%d.txt", static_cast<int>(getpid()));
+    {
+        FILE *f = std::fopen(policy_path, "w");
+        ASSERT_NE(f, nullptr);
+        std::fputs("1000:*:0:999\n", f);
+        std::fclose(f);
+    }
+    irt_policy_t allow;
+    irt_policy_init(&allow);
+    uint32_t pline = 0;
+    ASSERT_EQ(irt_policy_load(&allow, policy_path, &pline), 0);
+    rtdbd_conf_t conf;
+    rtdbd_conf_init(&conf);
+
+    rtdbd_dispatch_write_req_t w;
+    std::memset(&w, 0, sizeof(w));
+    w.point_id = 5; /* 未注册点 */
+    w.type = RTDBD_TYPE_INT32;
+    std::memset(&res, 0xAB, sizeof(res));
+    st = rtdbd_dispatch_write_ex(h, &allow, &conf, &w, 1000u, 0u, nullptr, &res);
+    EXPECT_EQ(st, RTDBD_DISPATCH_WR_UNREGISTERED);
+    EXPECT_EQ(res.status, RTDBD_DISPATCH_WR_UNREGISTERED)
+        << "非成功路径 out_res.status 必须与返回码一致";
+
+    indurtdb_h_close(h);
+    std::remove(policy_path);
+}
+
 TEST(Dispatch, UnknownOpcodesNotImplemented) {
     uint8_t resp[64];
     size_t len = 0;

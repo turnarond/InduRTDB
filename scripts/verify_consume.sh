@@ -41,6 +41,22 @@ int main(void)
     if (!cfg.instance || strcmp(cfg.instance, "default") != 0) return 1;
     if (!rtdbd_embed_strerror(RTDBD_EMBED_OK) ||
         strcmp(rtdbd_embed_strerror(RTDBD_EMBED_OK), "ok") != 0) return 1;
+    /* issue #44：ABI/结构/能力/新 API 符号链接消费 */
+    if (RTDBD_EMBED_ABI_VERSION < 2u) return 2;
+    if (sizeof(rtdbd_embed_change_t) != 72u) return 3;
+    if (sizeof(rtdbd_embed_write_req_t) != 64u) return 4;
+    if (sizeof(rtdbd_embed_write_resp_t) != 32u) return 5;
+    uint64_t caps = rtdbd_embed_capabilities(NULL);
+    if (!(caps & (RTDBD_EMBED_CAP_DISPATCH_WRITE | RTDBD_EMBED_CAP_READ |
+                  RTDBD_EMBED_CAP_LIST | RTDBD_EMBED_CAP_CATALOG |
+                  RTDBD_EMBED_CAP_WAKEUP | RTDBD_EMBED_CAP_CHANGE_SOURCE)))
+        return 6;
+    if (!rtdbd_embed_result_strerror(RTDBD_EMBED_RESULT_OK) ||
+        strcmp(rtdbd_embed_result_strerror(RTDBD_EMBED_RESULT_OK), "ok") != 0)
+        return 7;
+    rtdbd_runtime_t *rt = NULL;
+    if (rtdbd_embed_prepare(NULL, &rt) != RTDBD_EMBED_ERR_ARG) return 8;
+    if (rtdbd_embed_wakeup(NULL) != RTDBD_EMBED_ERR_ARG) return 9;
     return 0;
 }
 EOF

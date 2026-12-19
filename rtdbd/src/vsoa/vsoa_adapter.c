@@ -473,7 +473,8 @@ static bool vsoa_rbe_decide(void *ctx, rtdbd_session_t *s, uint32_t point_id)
  * 门控 + 计数走 session 层传输无关纯函数，adapter 全局计数由本循环推进。 */
 static void vsoa_notify_dispatch(rtdbd_vsoa_adapter_t *a,
                                  const rtdbd_write_req_t *w,
-                                 const indurtdb_meta_t *meta)
+                                 const indurtdb_meta_t *meta,
+                                 bool record_latency)
 {
     if (!a || !a->server || !w) {
         return;
@@ -513,8 +514,9 @@ static void vsoa_notify_dispatch(rtdbd_vsoa_adapter_t *a,
         pl.data = &nt;
         pl.data_len = sizeof(nt);
         (void)vsoa_server_cli_datagram(a->server, a->cli[i].id, &url, &pl);
-        /* S4：实际发出的 NOTIFY 打 t1（两层 guard 之后；每客户端一样本，共用同 t0）。 */
-        (void)rtdbd_notify_latency_t1(w->point_id);
+        /* S4：实际发出的 NOTIFY 打 t1（两层 guard 之后；每客户端一样本，共用同 t0）。
+         * issue #44：宿主 embed 写没有 VSOA 写 t0，record_latency=false 避免污染统计。 */
+        if (record_latency) (void)rtdbd_notify_latency_t1(w->point_id);
     }
 }
 
@@ -1351,7 +1353,7 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
                 }
                 /* 变更通知：逐连接**定向**投递（§8.3-5，禁用 publish / quick）。
                  * 帧内容与 RBE 门控走共享语义（两端一致），投递机制属传输层。 */
-                vsoa_notify_dispatch(a, &wreq, &wmeta);
+                vsoa_notify_dispatch(a, &wreq, &wmeta, true);
             }
         }
     } else if (a->handler.handle) {
@@ -1667,6 +1669,14 @@ void rtdbd_vsoa_adapter_input(rtdbd_vsoa_adapter_t *a, const void *rfds)
 uint16_t rtdbd_vsoa_adapter_port(const rtdbd_vsoa_adapter_t *a)
 {
     return a ? a->port : 0u;
+}
+
+void rtdbd_vsoa_adapter_notify_write(rtdbd_vsoa_adapter_t *a,
+                                     const rtdbd_write_req_t *w,
+                                     const indurtdb_meta_t *meta)
+{
+    /* 宿主 embed 写无 VSOA 写 t0：投递 NOTIFY 但不记录 VSOA S4 延迟样本。 */
+    vsoa_notify_dispatch(a, w, meta, false);
 }
 
 rtdbd_notify_counters_t rtdbd_vsoa_adapter_notify_counters(const rtdbd_vsoa_adapter_t *a)

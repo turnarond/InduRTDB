@@ -92,6 +92,12 @@ uint16_t rtdbd_vsoa_adapter_port(const rtdbd_vsoa_adapter_t *a);
  * 本 getter 与 /stats/notify-gate 读取聚合计数；VSOA 侧不另建 caps 语义。 */
 rtdbd_notify_counters_t rtdbd_vsoa_adapter_notify_counters(const rtdbd_vsoa_adapter_t *a);
 
+/* issue #44：宿主 embed 写成功后由 runtime 触发定向 NOTIFY（与 VSOA /point/write
+ * 同一 RBE 门控、帧内容与 sync_peer 过滤；w 仅用于数值类型，string 不发线缆通知）。 */
+void rtdbd_vsoa_adapter_notify_write(rtdbd_vsoa_adapter_t *a,
+                                     const rtdbd_write_req_t *w,
+                                     const indurtdb_meta_t *meta);
+
 /* T4a/P3：/stats/snapshot 只读诊断 POD（独立新增，不改任何冻结 POD）。
  * RSS 两端分别由现场 harness 读 /proc/self/status VmRSS，不在此 POD 内伪读对端。 */
 typedef struct {
