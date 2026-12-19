@@ -87,6 +87,8 @@ int rtdbd_epoch_key_compare(const rtdbd_epoch_key_t *a, const rtdbd_epoch_key_t 
 
 /* 仅供单测：重置全局状态（非生产 API）。 */
 void rtdbd_epoch_reset_for_test(void);
+/** issue #42：运行时 stop/start 复位（current/known_max/node_index）。 */
+void rtdbd_epoch_reset(void);
 
 /* P11 sidecar：instance/epoch/node_id/created_ns 文本格式，纯模块可证伪。 */
 uint32_t rtdbd_epoch_file_format(char *buf, size_t cap, const char *instance,

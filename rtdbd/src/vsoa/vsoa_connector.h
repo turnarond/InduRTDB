@@ -68,6 +68,8 @@ typedef struct rtdbd_connector rtdbd_connector_t;
 rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, uint32_t n,
                                            const char *token, const char *service_id);
 void rtdbd_connector_destroy(rtdbd_connector_t *c);
+/** issue #42：运行时 stop/start 复位拉取在途/IPC 全局态。 */
+void rtdbd_connector_reset_state(void);
 /** 第 idx 个 peer 的通用 hello 是否已成功（0x80）。 */
 bool rtdbd_connector_hello_ok(rtdbd_connector_t *c, uint32_t idx);
 /** 发 /sync/hello 出站并解析回包到 peer_state（通用 hello 成功后调用）。 */

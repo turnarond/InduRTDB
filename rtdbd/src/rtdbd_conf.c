@@ -164,6 +164,64 @@ static int parse_aliases(const char* v, rtdbd_conf_t* c, uint32_t line)
     return 0;
 }
 
+/* sync: 标量字符串（单/双引号或裸值，可带行尾注释）。超长/空值视为格式错误。 */
+static int parse_sync_string(const char* v, char* out, size_t cap)
+{
+    const char* p = v;
+    skip_ws(&p);
+    if (*p == '\0') return -1;
+    if (*p == '"' || *p == '\'') {
+        char q = *p++;
+        size_t n = 0;
+        while (*p && *p != q) {
+            if (n + 1u >= cap) return -1;
+            out[n++] = *p++;
+        }
+        if (*p != q) return -1;
+        p++;
+        out[n] = '\0';
+        skip_ws(&p);
+        if (*p != '\0' && *p != '#') return -1;
+        return (n > 0u) ? 0 : -1;
+    }
+    const char* start = p;
+    while (*p && *p != '#' && *p != '\r' && *p != '\n') p++;
+    const char* end = p;
+    while (end > start && is_ws(end[-1])) end--;
+    size_t n = (size_t)(end - start);
+    if (n == 0u || n >= cap) return -1;
+    memcpy(out, start, n);
+    out[n] = '\0';
+    return 0;
+}
+
+static int parse_sync_key(const char* key, const char* val, rtdbd_conf_t* c)
+{
+    if (strcmp(key, "node_id") == 0) {
+        return parse_sync_string(val, c->sync_node_id, sizeof(c->sync_node_id));
+    }
+    if (strcmp(key, "self_addr") == 0) {
+        return parse_sync_string(val, c->sync_self_addr, sizeof(c->sync_self_addr));
+    }
+    if (strcmp(key, "peers_file") == 0) {
+        return parse_sync_string(val, c->sync_peers_file, sizeof(c->sync_peers_file));
+    }
+    if (strcmp(key, "enabled") == 0) {
+        char tok[16];
+        if (parse_sync_string(val, tok, sizeof(tok)) != 0) return -1;
+        if (strcmp(tok, "true") == 0 || strcmp(tok, "1") == 0 || strcmp(tok, "yes") == 0) {
+            c->sync_enabled = RTDBD_CONF_SYNC_ENABLED_TRUE;
+            return 0;
+        }
+        if (strcmp(tok, "false") == 0 || strcmp(tok, "0") == 0 || strcmp(tok, "no") == 0) {
+            c->sync_enabled = RTDBD_CONF_SYNC_ENABLED_FALSE;
+            return 0;
+        }
+        return -1;
+    }
+    return -1; /* 不支持的 sync: 键 fail-fast（含 listen/service_ids 等） */
+}
+
 int rtdbd_conf_load(rtdbd_conf_t* c, const char* path, uint32_t* err_line)
 {
     if (!c) return -2;
@@ -177,6 +235,7 @@ int rtdbd_conf_load(rtdbd_conf_t* c, const char* path, uint32_t* err_line)
     char line[RTDBD_CONF_LINE_MAX];
     uint32_t lineno = 0;
     int in_rtdbd = 0;
+    int in_sync = 0;
 
     while (fgets(line, sizeof(line), f)) {
         lineno++;
@@ -204,7 +263,7 @@ int rtdbd_conf_load(rtdbd_conf_t* c, const char* path, uint32_t* err_line)
 
         char* colon = strchr(t, ':');
         if (!colon) {
-            if (in_rtdbd && indented) {
+            if ((in_rtdbd || in_sync) && indented) {
                 if (err_line) *err_line = lineno;
                 fclose(f);
                 return -1;
@@ -215,7 +274,7 @@ int rtdbd_conf_load(rtdbd_conf_t* c, const char* path, uint32_t* err_line)
         char* key = trim(t);
         char* val = trim(colon + 1);
 
-        if (in_rtdbd && !indented) in_rtdbd = 0;
+        if ((in_rtdbd || in_sync) && !indented) { in_rtdbd = 0; in_sync = 0; }
 
         if (strcmp(key, "rtdbd") == 0 && !indented) {
             if (truncated || *val != '\0') {
@@ -227,8 +286,27 @@ int rtdbd_conf_load(rtdbd_conf_t* c, const char* path, uint32_t* err_line)
             continue;
         }
 
+        if (strcmp(key, "sync") == 0 && !indented) {
+            if (truncated || *val != '\0') {
+                if (err_line) *err_line = lineno;
+                fclose(f);
+                return -1;
+            }
+            in_sync = 1;
+            continue;
+        }
+
         if (in_rtdbd) {
             if (!indented || parse_capacity_key(key, val, c) != 0) {
+                if (err_line) *err_line = lineno;
+                fclose(f);
+                return -1;
+            }
+            continue;
+        }
+
+        if (in_sync) {
+            if (!indented || parse_sync_key(key, val, c) != 0) {
                 if (err_line) *err_line = lineno;
                 fclose(f);
                 return -1;

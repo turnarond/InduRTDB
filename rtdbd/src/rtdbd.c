@@ -12,6 +12,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -24,6 +25,8 @@
 
 #include <indurtdb/indurtdb.h>
 #include <rtdbd/protocol.h>
+#include <rtdbd/rtdbd_embed.h>
+#include "rtdbd_sink.h"
 
 #include "audit.h"
 #include "cluster/rtdbd_peer_table.h"
@@ -33,11 +36,12 @@
 #include "cluster/rtdbd_sub_snapshot.h" /* h-A：断链订阅快照 */
 #include "dispatch/rtdbd_dispatch.h"
 #include "hB_audit_adapter.h" /* h-B：生产审计回调（独立可测 TU） */
+#include "cluster/rtdbd_snapshot_apply.h" /* P10/P11：S5e apply */
+#include "rtdbd_notify_latency.h" /* S4：NOTIFY 延迟旁路（运行期复位） */
 #ifdef INDURTDB_ENABLE_VSOA
 #include "vsoa/vsoa_adapter.h"
 #include "vsoa/vsoa_connector.h" /* S2b：peer connector fd 合并 */
 #include "cluster/rtdbd_select_source.h" /* P10/P11：选源 */
-#include "cluster/rtdbd_snapshot_apply.h" /* P10/P11：S5e apply */
 #include <arpa/inet.h>    /* S2b：--vsoa-bind 具体 IPv4 校验 */
 #include <sys/select.h>   /* FD_SETSIZE / fd_set：§8.3-3 单线程统一 poll 用 */
 #endif
@@ -75,10 +79,6 @@ RTDBD_STATIC_ASSERT(sizeof(rtdbd_meta_payload_t) == sizeof(indurtdb_meta_t),
 #define RTDBD_EXIT_SHM       3  /* 共享内存损坏 / 初始化失败 */
 #define RTDBD_EXIT_SELFCHECK 4  /* 启动自检失败 */
 
-static volatile sig_atomic_t g_stop = 0;
-/* v3.7 主题B B1：SIGUSR1 请求 dump 运行统计。handler 只置标志，
- * 实际 dump 在主循环内执行（信号安全：handler 内不得做 IO/格式化）。 */
-static volatile sig_atomic_t g_dump_stats = 0;
 /* dump 输出路径（--stats-file 可配，默认 /tmp/rtdbd.stats） */
 static char g_stats_file[256] = "/tmp/rtdbd.stats";
 
@@ -109,8 +109,6 @@ static const char* g_vsoa_peer_token_file = NULL;
 static const char* g_peer_token = NULL;  /* S2b：connector sync_peer token（运行时传入，不入文档） */
 static const char* g_peer_service = NULL;
 static const char* g_pull_evidence_file = NULL;
-static char g_pull_source_node_id[64] = {0};
-static uint64_t g_pull_source_epoch = 0u; /* P10/P11：拉全量文件证据路径 */
 #ifdef INDURTDB_ENABLE_VSOA
 static rtdbd_connector_t* g_connector = NULL; /* S2b：peer connector（主循环 fd 合并） */
 #endif
@@ -162,6 +160,9 @@ static int load_vsoa_token_file_ex(const char* path, rtdbd_vsoa_adapter_t* a, in
 }
 #endif
 
+static char g_pull_source_node_id[64] = {0};
+static uint64_t g_pull_source_epoch = 0u; /* P10/P11：拉全量文件证据路径 */
+
 /* 运行日志环形缓冲 + GET_LOG 导出缓冲（定长，无堆分配） */
 static irt_logbuf_t      g_logbuf;
 static rtdbd_log_entry_t g_log_out[RTDBD_LOG_CAPACITY];
@@ -193,18 +194,13 @@ static uint64_t mono_now_ns(void)
 }
 
 
-static void on_signal(int sig)
-{
-    /* 信号处理器只置 volatile sig_atomic_t 标志（信号安全：不做 IO、不格式化） */
-    if (sig == SIGUSR1) { g_dump_stats = 1; return; }
-    g_stop = 1;
-}
 
 static int send_all(int fd, const void* buf, size_t len)
 {
     const char* p = (const char*)buf;
     while (len > 0) {
-        ssize_t n = send(fd, p, len, 0);
+        /* MSG_NOSIGNAL：嵌入模式下宿主不忽略 SIGPIPE，对端关闭不得杀进程。 */
+        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -286,6 +282,13 @@ typedef struct {
 
 /* 一帧通知/完成屏障的线缆长度：请求头 12B + 负载 32B/8B */
 #define RTDBD_NOTIFY_FRAME_LEN (sizeof(rtdbd_req_hdr_t) + sizeof(rtdbd_notify_t))
+
+/* issue #42：单线程串行循环复用的大缓冲改为静态，避免 4KiB 线程栈嵌入时栈溢出
+ * （原 uds_snapshot_restore 40KB / op_audit_dump 6KB / outq_flush 3KB 栈帧）。 */
+static uint32_t g_uds_restore_ids[RTDBD_SUB_MAX];
+static rtdbd_audit_entry_t g_audit_dump_out[RTDBD_AUDIT_CAPACITY];
+static uint8_t g_outq_flush_batch[RTDBD_OUTQ_FLUSH_BATCH * RTDBD_NOTIFY_FRAME_LEN];
+static uint16_t g_outq_flush_frame_len[RTDBD_OUTQ_FLUSH_BATCH];
 #define RTDBD_DONE_FRAME_LEN   (sizeof(rtdbd_req_hdr_t) + sizeof(rtdbd_snapshot_done_t))
 
 /* v3.12 M3.2 ②：成员表**进程级单例**（rtdbd_ctx_t 每请求栈上构造，不能挂 ctx；
@@ -570,8 +573,8 @@ static bool outq_push_done(rtdbd_conn_t* c, uint32_t count)
  */
 static int outq_flush(rtdbd_conn_t* c)
 {
-    uint8_t  batch[RTDBD_OUTQ_FLUSH_BATCH * RTDBD_NOTIFY_FRAME_LEN];
-    uint16_t frame_len[RTDBD_OUTQ_FLUSH_BATCH];
+    uint8_t*  batch = g_outq_flush_batch;
+    uint16_t* frame_len = g_outq_flush_frame_len;
 
     while (c->outq_count > 0) {
         uint16_t idx = c->outq_head;
@@ -604,7 +607,7 @@ static int outq_flush(rtdbd_conn_t* c)
         }
 
         size_t want = used - c->outq_sent;
-        ssize_t n = send(c->fd, batch + c->outq_sent, want, MSG_DONTWAIT);
+        ssize_t n = send(c->fd, batch + c->outq_sent, want, MSG_DONTWAIT | MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;  /* 下轮再试 */
@@ -724,6 +727,7 @@ static void scan_timeouts(rtdbd_conn_t* const* conns, int n, uint64_t timeout_ns
 /* 启动时建立质量基线；无全局/每点超时或超过扫描上限则整体禁用。 */
 static void init_timeout_scan(uint64_t timeout_ns)
 {
+    g_timeout_disabled = false;
     g_last_scan_mono_ns = mono_now_ns();
     if (g_max_points > RTDBD_TIMEOUT_MAX_POINTS) {
         g_timeout_disabled = true;
@@ -996,7 +1000,7 @@ static int op_ping(int fd, rtdbd_ctx_t* cx)
 
 static int op_audit_dump(int fd, rtdbd_ctx_t* cx)
 {
-    rtdbd_audit_entry_t out[RTDBD_AUDIT_CAPACITY];
+    rtdbd_audit_entry_t* out = g_audit_dump_out;
     uint32_t n = irt_audit_dump(cx->audit, out, RTDBD_AUDIT_CAPACITY);
 
     cx->resp.status      = RTDBD_ST_OK;
@@ -1082,24 +1086,28 @@ static int op_batch_read(int fd, rtdbd_ctx_t* cx)
     g_stats.n_batch_read_reqs++;
     uint32_t out_count = count;
     memcpy(g_batch_read_resp, &out_count, sizeof(out_count));
-    rtdbd_batch_read_item_t* out =
-        (rtdbd_batch_read_item_t*)(g_batch_read_resp + sizeof(out_count));
 
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t id = 0;
         if (recv_all(fd, &id, sizeof(id)) != 0) return 1;
 
-        memset(&out[i], 0, sizeof(out[i]));
-        out[i].point_id = id;
+        /* 线缆布局 count(4B)+items[] 使 items 起点仅 4B 对齐，而结构含 uint64；
+         * 经局部对齐变量 + memcpy 访问，避免非对齐指针解引用 UB（UBSan 实测）。 */
+        rtdbd_batch_read_item_t item;
+        memset(&item, 0, sizeof(item));
+        item.point_id = id;
         uint8_t item_buf[sizeof(rtdbd_get_resp_t)];
         size_t item_len = 0;
         if (rtdbd_dispatch_get(cx->h, id, item_buf, sizeof(item_buf), &item_len) != RTDBD_ST_OK) {
-            out[i].status = RTDBD_ST_NOT_FOUND;
-            memset(&out[i].value, 0, sizeof(out[i].value));
+            item.status = RTDBD_ST_NOT_FOUND;
+            memset(&item.value, 0, sizeof(item.value));
         } else {
-            memcpy(&out[i].value, item_buf, sizeof(out[i].value));
-            out[i].status = RTDBD_ST_OK;
+            memcpy(&item.value, item_buf, sizeof(item.value));
+            item.status = RTDBD_ST_OK;
         }
+        memcpy(g_batch_read_resp + sizeof(out_count) +
+                   (size_t)i * sizeof(item),
+               &item, sizeof(item));
     }
 
     cx->resp.status      = RTDBD_ST_OK;
@@ -1144,27 +1152,35 @@ static int op_batch_write(int fd, rtdbd_ctx_t* cx)
     g_stats.n_batch_write_reqs++;
     uint32_t out_count = count;
     memcpy(g_batch_write_resp, &out_count, sizeof(out_count));
-    rtdbd_batch_write_item_t* out =
-        (rtdbd_batch_write_item_t*)(g_batch_write_resp + sizeof(out_count));
-    const rtdbd_write_req_t* req =
-        (const rtdbd_write_req_t*)(g_batch_write_req + sizeof(count));
 
     for (uint32_t i = 0; i < count; ++i) {
-        memset(&out[i], 0, sizeof(out[i]));
-        out[i].point_id = req[i].point_id;
+        /* 同 BATCH_READ：count 4B 后接 24B/项写请求，起点非 8B 对齐；逐项 memcpy
+         * 到对齐局部变量再解引用，线缆字节布局不变（UBSan 实测）。 */
+        rtdbd_write_req_t w;
+        memcpy(&w, g_batch_write_req + sizeof(count) +
+                      (size_t)i * sizeof(w), sizeof(w));
+        rtdbd_batch_write_item_t item;
+        memset(&item, 0, sizeof(item));
+        item.point_id = w.point_id;
 
         indurtdb_point_t pt;
-        if (req[i].point_id >= g_max_points ||
-            indurtdb_h_read_point(cx->h, req[i].point_id, &pt) != 0 ||
+        if (w.point_id >= g_max_points ||
+            indurtdb_h_read_point(cx->h, w.point_id, &pt) != 0 ||
             pt.name[0] == '\0') {
-            out[i].status = RTDBD_ST_NOT_FOUND;
+            item.status = RTDBD_ST_NOT_FOUND;
+            memcpy(g_batch_write_resp + sizeof(out_count) +
+                       (size_t)i * sizeof(item),
+                   &item, sizeof(item));
             continue;
         }
 
         indurtdb_meta_t m;
-        out[i].status = write_one(cx, &req[i], pid, uid, pt.partition, &m);
-        if (out[i].status == RTDBD_ST_OK)
-            notify_broadcast(cx->h, cx->conns, cx->nconns, &req[i], &m);
+        item.status = write_one(cx, &w, pid, uid, pt.partition, &m);
+        if (item.status == RTDBD_ST_OK)
+            notify_broadcast(cx->h, cx->conns, cx->nconns, &w, &m);
+        memcpy(g_batch_write_resp + sizeof(out_count) +
+                   (size_t)i * sizeof(item),
+               &item, sizeof(item));
     }
 
     cx->resp.status      = RTDBD_ST_OK;  /* 整包成功；逐项状态在 item.status */
@@ -1880,222 +1896,6 @@ static int handle_request(int fd, rtdbd_ctx_t* cx)
     return 1;
 }
 
-/* v3.12 G2：supervisor（-S 模式）依赖 fork/execv/waitpid + /proc/self/exe，
- * SylixOS 无 fork（G1 实证），整段条件编译隔离；Linux 分支行为零变化。 */
-#ifdef INDURTDB_OS_LINUX
-/* 写 worker pid 文件，供运维与测试观测当前 worker */
-static void write_pidfile(const char* path, pid_t pid)
-{
-    if (!path) return;
-    FILE* f = fopen(path, "w");
-    if (!f) return;
-    fprintf(f, "%d\n", (int)pid);
-    fclose(f);
-}
-
-/* 终止并回收一个子进程：SIGTERM → 有界等待 → 超时 SIGKILL → 最终回收。
- *
- * 为什么不能只发 SIGTERM 就走：worker 可能正阻塞在 recv_all() 里，而
- * recv_all 的 EINTR 分支是 `continue` 重试 recv、并不检查 g_stop——
- * 此时 SIGTERM 只是打断了 recv，进程根本不会回到 poll 循环去看 g_stop，
- * 于是**永远不退出**而成孤儿（占着 shm 段、socket，且继承的 stdout/stderr
- * 管道写端不关闭，会把等 EOF 的调用方永久挂住）。故必须 SIGKILL 兜底。
- *
- * 返回 0 = 已确认回收；-1 = 仍无法回收（ECHILD 等，视为已不存在）。 */
-static int terminate_and_reap(pid_t pid)
-{
-    if (pid <= 0) return -1;
-
-    /* 先试 SIGTERM，给优雅退出（排空出站队列）的机会。
-     * 轮询用指数退避而非固定 10ms×200：绝大多数 worker 会在几十毫秒内退出，
-     * 固定 2s 预算会把每个"停止 supervisor"的动作都拖慢 2 秒（实测让
-     * test_rtdbd_recovery 从 67ms 涨到 15s），故总预算压到 500ms。 */
-    kill(pid, SIGTERM);
-    {
-        int waited_us = 0;
-        int step_us   = 200;   /* 0.2ms → 1ms → 5ms → 10ms … */
-        while (waited_us < 500000) {
-            int st = 0;
-            pid_t r = waitpid(pid, &st, WNOHANG);
-            if (r == pid) return 0;                    /* 已回收 */
-            if (r < 0 && errno == ECHILD) return -1;   /* 已不存在 */
-            usleep((useconds_t)step_us);
-            waited_us += step_us;
-            if (step_us < 10000) step_us *= 5;
-        }
-    }
-
-    /* 仍不退出（阻塞在 recv / 排空卡住）→ SIGKILL 强退并阻塞回收 */
-    kill(pid, SIGKILL);
-    for (;;) {
-        int st = 0;
-        pid_t r = waitpid(pid, &st, 0);
-        if (r == pid) return 0;
-        if (r < 0 && errno == EINTR) continue;
-        return -1;                             /* ECHILD：已不存在 */
-    }
-}
-
-/* ---- supervisor：worker 挂了立刻拉起，实现"马上起来继续运行"（T2） ----
- * 用 fork + execv 自身（去掉 --supervise）的方式拉起 worker，
- * 保证每次都是干净的进程，避免残留状态。
- */
-static int supervise_loop(int argc, char** argv, const char* pidfile,
-                          const char* sock_path)
-{
-    /* 不用 SA_RESTART：确保 SIGTERM 能打断 waitpid */
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = on_signal;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
-    sigaction(SIGUSR1, &sa, NULL);   /* 仅置标志：避免 SIGUSR1 默认终止掉 supervisor */
-    signal(SIGPIPE, SIG_IGN);
-
-    /* 构造 worker 参数：去掉 --supervise / --pidfile */
-    char* wargv[32];
-    int   n = 0;
-    wargv[n++] = (char*)"/proc/self/exe";
-    for (int i = 1; i < argc && n < 31; ++i) {
-        if (strcmp(argv[i], "--supervise") == 0) continue;
-        if (strcmp(argv[i], "--pidfile") == 0) { i++; continue; }
-        wargv[n++] = argv[i];
-    }
-    wargv[n] = NULL;
-
-    irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO, "rtdbd supervisor started");
-
-    /* cur：当前在管、未被 waitpid 回收的 worker。
-     * 必须跨循环保留：EINTR 后 waitpid 未完成，此时若因 g_stop 跳出，
-     * 仍须记得杀掉它 —— 否则留下孤儿进程，既占着共享内存段/socket，
-     * 又因继承了父进程 stdout/stderr 管道写端而永不 EOF，
-     * 会把 ctest 这类「等输出 EOF」的调用方永久挂住。 */
-    pid_t cur = -1;
-
-    for (;;) {
-        if (g_stop) {
-            if (cur > 0) { terminate_and_reap(cur); cur = -1; }
-            break;
-        }
-
-        pid_t child = fork();
-        if (child < 0) {
-            usleep(10000);
-            continue;
-        }
-        if (child == 0) {
-            execv("/proc/self/exe", wargv);
-            _exit(127);
-        }
-
-        cur = child;
-        write_pidfile(pidfile, child);
-        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO, "rtdbd worker pid=%d", (int)child);
-
-        /* 内层重试 waitpid：EINTR 只应重试本次等待，不能跳回 fork 层
-         * （否则会重新 fork 并覆盖 cur，彻底失去对旧 worker 的追踪）。
-         * 但 EINTR 往往正是 SIGTERM 置位 g_stop 造成的 —— 此时必须改为
-         * 主动终止并回收，否则会一直阻塞在 waitpid 里，supervisor 永不退出
-         * （实测表现为调用方超时后强杀 supervisor，worker 反成孤儿）。 */
-        int status = 0;
-        for (;;) {
-            pid_t r = waitpid(child, &status, 0);
-            if (r == child) break;          /* 已回收 */
-            if (r < 0 && errno == EINTR) {
-                if (g_stop) { terminate_and_reap(child); cur = -1; goto supervisor_done; }
-                continue;                   /* 非停止信号：继续等待 */
-            }
-            /* waitpid 失败（含 ECHILD）：确认回收不了也要收拾掉 worker */
-            terminate_and_reap(child);
-            cur = -1;
-            goto supervisor_done;
-        }
-        cur = -1;   /* 已回收 */
-
-        if (g_stop) {
-            /* 已回收场景下的 g_stop：无需再 kill，直接退出 */
-            break;
-        }
-
-        /* 致命退出码（2=配置校验失败 / 4=启动自检失败）不 respawn：
-         * 坏配置或损坏的段反复重启无意义，只会让系统陷入重启风暴。
-         * 其余（含 3=shm 初始化失败，属可恢复的段占用/竞态）仍按原策略 respawn。 */
-        if (WIFEXITED(status)) {
-            int code = WEXITSTATUS(status);
-            if (code == RTDBD_EXIT_CONFIG || code == RTDBD_EXIT_SELFCHECK) {
-                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
-                                "rtdbd: worker %d exited with fatal code %d, "
-                                "not respawning", (int)child, code);
-                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
-                                "rtdbd: supervisor stopped due to fatal config/self-check");
-                /* pidfile 与 socket 都要清：worker 是在 bind 之前退出的，
-                 * 若只清 pidfile，前一轮遗留的 socket 会残留在文件系统上，
-                 * 监控/测试可能仅凭 socket 存在就误判服务已启动。 */
-                if (pidfile)    unlink(pidfile);
-                if (sock_path)  unlink(sock_path);
-                return code;   /* 透传给 systemd */
-            }
-        }
-
-        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_WARN,
-                        "rtdbd: worker %d exited, respawning", (int)child);
-        usleep(1000); /* 极短退避，优先保证快速恢复 */
-    }
-
-supervisor_done:
-    if (pidfile) unlink(pidfile);
-    irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO, "rtdbd supervisor stopped");
-    return 0;
-}
-#endif /* INDURTDB_OS_LINUX */
-
-/* 严格解析 CLI 数值参数：拒绝空串、负号、非数字、尾随字符与溢出/超 uint32。
- * 直接用 strtoul(optarg, NULL, 10) 会把 "-1" 变成 UINT32_MAX、把 "abc" 变 0。 */
-static int parse_u32_cli(const char* s, uint32_t* out)
-{
-    if (!s || !out || s[0] == '\0') return -1;
-    errno = 0;
-    char* end = NULL;
-    unsigned long v = strtoul(s, &end, 10);
-    if (end == s || !end || *end != '\0') return -1;   /* 非数字 / 尾随字符 */
-    if (errno == ERANGE || v > UINT32_MAX) return -1;  /* 溢出（含 "-1"） */
-    *out = (uint32_t)v;
-    return 0;
-}
-
-static void usage(FILE* out, const char* prog)
-{
-    fprintf(out,
-            "Usage: %s [options]\n"
-            "  -s, --socket PATH          UDS 监听路径（默认 /run/indurtdb/default.sock）\n"
-            "  -i, --instance ID          实例 ID（共享内存段 /indurtdb_<ID>）\n"
-            "  -p, --policy PATH          策略文件\n"
-            "  -c, --config PATH          点位/容量/分区配置 YAML\n"
-            "  -m, --max-points N         点位容量（默认 10000）\n"
-            "  -b, --max-subs N           每连接订阅上限（默认 10000，范围 1..10000）\n"
-            "      --max-clients N        同时连接上限（默认 128，范围 1..128）\n"
-            "      --initial-clients N    启动预创建连接数（默认 32，范围 1..max-clients）\n"
-            "      --initial-subs N       每连接初始订阅容量（默认 1024，范围 1..max-subs）\n"
-            "      --max-batch N          单次批量读写上限（默认 1024，范围 1..1024）\n"
-            "  -t, --timeout-ms N         全局默认点位超时毫秒（默认 0，0 = 不给全局默认）\n"
-            "  -S, --supervise            以 supervisor 模式运行\n"
-            "  -P, --pidfile PATH         supervisor 写入 worker pid 的文件\n"
-            "  -F, --stats-file PATH      统计 dump 输出路径（默认 /tmp/rtdbd.stats）\n"
-            "  -D, --delta-file PATH      运行时变更 delta 日志\n"
-            "      --sync-self-addr IP  本节点地址（SET_PEERS 含该地址即拒绝；IPv4 点分十进制）\n"
-#ifdef INDURTDB_ENABLE_VSOA
-            "      --vsoa-port N         VSOA 监听端口（0=系统分配；仅 VSOA 构建）\n"
-            "      --vsoa-bind IP        VSOA 绑定具体 IPv4（默认 loopback；拒 0.0.0.0）\n"
-            "      --vsoa-port-file PATH 写入实际绑定端口（便于端口发现）\n"
-            "      --vsoa-token-file PATH 预共享 token 表（token uid partition service_id role）\n"
-#endif
-            "      --epoch-file PATH    共享内存 epoch sidecar（进程重启恢复）\n"
-            "  -h, --help                 显示本帮助\n",
-            prog ? prog : "rtdbd");
-}
-
 /* ---- v3.12 M3.2 ③：循环尾延迟动作执行器（§8.3-3） ----
  * 执行体在 rtdbd_defer_actions.c（纯逻辑），这里只注入 UDS 侧回调。
  * rtdbd.c 只留这一处接线 + 循环尾一行调用，避免上帝对象继续膨胀
@@ -2198,7 +1998,7 @@ static void uds_snapshot_restore(uint32_t slot, rtdbd_conn_t *c)
     memset(&ident, 0, sizeof(ident));
     ident.uid = c->session.cred.uid;
     ident.partition = c->session.partition;
-    uint32_t ids[RTDBD_SUB_MAX];
+    uint32_t* ids = g_uds_restore_ids;
     uint32_t n = 0u;
     if (rtdbd_sub_snapshot_load(RTDBD_UDS_SNAP_KEY_BASE | (uint64_t)slot,
                                 &ident, ids, RTDBD_SUB_MAX, &n)) {
@@ -2237,7 +2037,7 @@ static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
 #ifdef INDURTDB_ENABLE_VSOA
 static void rtdbd_p10p11_sync_tick(void)
 {
-    if (!g_connector || !g_vsoa) return;
+    if (!g_connector || (!g_vsoa && !g_vsoa_peer)) return;
     /* F3b 恢复窗口：先补发 hello 建立候选，再判据/拉取。
      * 旧顺序在 pull_decide 早退后才补发，peer_state 未 valid 时永远到不了补发。 */
     for (uint32_t i = 0u; i < rtdbd_connector_n(g_connector); ++i) {
@@ -2254,7 +2054,8 @@ static void rtdbd_p10p11_sync_tick(void)
         if (st0 && st0->valid) valid_count++;
     }
     rtdbd_peer_digest_t passive[8] = {}, active[8] = {};
-    uint32_t np = rtdbd_vsoa_adapter_peer_digests(g_vsoa, passive, 8u);
+    uint32_t np = 0u;
+    if (g_vsoa) np = rtdbd_vsoa_adapter_peer_digests(g_vsoa, passive, 8u);
     if (g_vsoa_peer) np += rtdbd_vsoa_adapter_peer_digests(g_vsoa_peer, passive + np, 8u - np);
     uint32_t na = 0u;
     for (uint32_t i = 0u; i < 8u && na < 8u; ++i) {
@@ -2334,397 +2135,606 @@ static void drain_deferred_actions(void)
     if (g_defer_executed > before) rtdbd_stats_note_defer_executed();
 }
 
-int main(int argc, char** argv)
+/* ============================================================================
+ * issue #42：rtdbd 可嵌入运行时（embed API / 库目标）
+ * 同一运行时既可由独立 rtdbd 可执行（rtdbd_main.c）驱动，也可在宿主进程内
+ * 通过 rtdbd_embed.h 的 start/poll/stop 驱动。
+ * 进程内单 runtime（模块状态沿用进程级单例），单线程串行、零锁。
+ * ========================================================================== */
+
+struct rtdbd_runtime {
+    bool started;
+    bool stopped;
+    rtdbd_embed_log_fn    log_fn;
+    void*                 log_ctx;
+    rtdbd_embed_change_fn change_fn;
+    void*                 change_ctx;
+};
+
+static struct rtdbd_runtime g_rt_obj;
+static rtdbd_runtime_t* g_active_rt = NULL;
+
+/* 配置字符串深拷贝存储（cfg 可在 start 返回后被调用方释放）。 */
+static char g_cfg_instance[128];
+static char g_cfg_socket[256];
+static char g_cfg_policy[512];
+static char g_cfg_config[512];
+static char g_cfg_delta[512];
+static char g_cfg_sync_node_id[128];
+static char g_cfg_sync_self_addr[64];
+static char g_cfg_peers_file[512];
+static char g_cfg_pull_evidence_file[512];
+static char g_cfg_epoch_file[512];
+static char g_cfg_vsoa_port_file[512];
+static char g_cfg_vsoa_token_file[512];
+static char g_cfg_vsoa_bind[64];
+static char g_cfg_vsoa_peer_port_file[512];
+static char g_cfg_vsoa_peer_token_file[512];
+static char g_cfg_peer_token[128];
+static char g_cfg_peer_service[64];
+
+/* 运行期全局配置/状态（原 main 局部变量提升为文件域，供 poll/stop 使用） */
+static uint32_t g_max_subs = RTDBD_CONF_DEFAULT_MAX_SUBS;
+static uint32_t g_initial_subs = RTDBD_CONF_DEFAULT_INITIAL_SUBS;
+static uint32_t g_max_batch = RTDBD_CONF_DEFAULT_MAX_BATCH;
+static uint64_t g_timeout_ns = 0;
+static irt_policy_t g_policy;
+static irt_audit_t  g_audit;
+static rtdbd_conf_t g_conf;
+static int g_listen_fd = -1;
+static bool g_uds_enabled = false;
+static bool g_uds_bound = false;
+static struct pollfd* g_fds = NULL;
+static int g_fds_cap = 0;
+#ifdef INDURTDB_ENABLE_VSOA
+static rtdbd_vsoa_handler_t g_vsoa_handler;
+static rtdbd_dispatch_cfg_t g_vsoa_cfg;
+static hB_audit_sid_ring_t g_hb_sid_ring;
+static hB_audit_ctx_t g_hb_ctx;
+static char g_peers_text[8192];
+static bool g_vsoa_admin_enabled = false;
+static bool g_vsoa_peer_enabled = false;
+static bool g_vsoa_port_file_written = false;
+static bool g_vsoa_peer_port_file_written = false;
+#endif
+
+/* 启动期诊断：不进 logbuf 环形缓冲（保持 GET_LOG 首条为 listening，兼容既有测试），
+ * 有 log_fn 时走回调（嵌入不污染 stdout/stderr），否则写 stderr（CLI 旧行为）。 */
+static void runtime_start_diag(int level, const char* fmt, ...)
 {
-    rtdbd_defer_queue_init(rtdbd_defer_global());
-    /* v3.12 M3.3 切片3：启动生成本节点 boot_id（IR6 proc_restart_no_fullsync 判定用）。 */
-    rtdbd_peers_set_boot_id(rtdbd_boot_id_generate());
-    const char* sock_path  = "/run/indurtdb/default.sock";
-    const char* instance   = "default";
-    const char* policy_path = NULL;
-    const char* config_path = NULL;
-    uint32_t    max_points = 10000;
-    uint32_t    max_clients = RTDBD_CONF_DEFAULT_MAX_CLIENTS;
-    uint32_t    initial_clients = RTDBD_CONF_DEFAULT_INITIAL_CLIENTS;
-    uint32_t    max_subs   = RTDBD_CONF_DEFAULT_MAX_SUBS;
-    uint32_t    initial_subs = RTDBD_CONF_DEFAULT_INITIAL_SUBS;
-    uint32_t    max_batch  = RTDBD_CONF_DEFAULT_MAX_BATCH;
-    uint32_t    timeout_ms = 0;
-    bool        supervise  = false;
-    bool        cli_max_clients = false;
-    bool        cli_initial_clients = false;
-    bool        cli_max_subs = false;
-    bool        cli_initial_subs = false;
-    bool        cli_max_batch = false;
-    const char* pidfile    = NULL;
-#ifndef INDURTDB_OS_LINUX
-    /* v3.12 G2：supervisor 隔离后，这两个变量在 SylixOS 下仅被 getopt 写、不再读，
-     * 显式 (void) 消除 -Werror=unused-but-set（Linux 侧 supervisor 仍读取，无此问题）。 */
-    (void)supervise;
-    (void)pidfile;
-#endif
-    /* v3.7 B4：运行时变更 delta 日志。**默认关闭**（未指定则不启用），
-     * 以保持既有部署"运行时点位重启即丢"的语义不变。 */
-    const char* delta_path = NULL;
-    const char* peers_file_path = NULL;
-    const char* sync_node_id = NULL; /* S2：本机同步 node_id（未给取 service_id） */
-#ifndef INDURTDB_ENABLE_VSOA
-    (void)sync_node_id; /* OFF 构建无 VSOA 注入点，避免 unused-but-set */
-#endif
-
-    static struct option long_opts[] = {
-        {"socket",     required_argument, 0, 's'},
-        {"instance",   required_argument, 0, 'i'},
-        {"policy",     required_argument, 0, 'p'},
-        {"config",     required_argument, 0, 'c'},
-        {"max-points", required_argument, 0, 'm'},
-        {"max-subs",   required_argument, 0, 'b'},
-        {"max-clients", required_argument, 0, 1000},
-        {"initial-clients", required_argument, 0, 1001},
-        {"initial-subs", required_argument, 0, 1002},
-        {"max-batch", required_argument, 0, 1003},
-        {"timeout-ms", required_argument, 0, 't'},
-        {"supervise",  no_argument,       0, 'S'},
-        {"pidfile",    required_argument, 0, 'P'},
-        {"stats-file", required_argument, 0, 'F'},
-        {"delta-file", required_argument, 0, 'D'},
-        {"sync-self-addr", required_argument, 0, 1004},
-        {"sync-node-id",   required_argument, 0, 1009},
-        {"peers-file", required_argument, 0, 1008},
-#ifdef INDURTDB_ENABLE_VSOA
-        {"vsoa-port",      required_argument, 0, 1005},
-        {"vsoa-port-file", required_argument, 0, 1006},
-        {"vsoa-token-file", required_argument, 0, 1007},
-        {"vsoa-bind",      required_argument, 0, 1010},
-        {"vsoa-peer-port", required_argument, 0, 1014},
-        {"vsoa-peer-port-file", required_argument, 0, 1015},
-        {"vsoa-peer-token-file", required_argument, 0, 1016},
-        {"peer-token",     required_argument, 0, 1011},
-        {"peer-service",   required_argument, 0, 1012},
-        {"pull-evidence-file", required_argument, 0, 1013},
-        {"epoch-file", required_argument, 0, 1017},
-#endif
-        {"help",       no_argument,       0, 'h'},
-        {0, 0, 0, 0}
-    };
-
-    int c;
-    while ((c = getopt_long(argc, argv, "s:i:p:c:m:b:t:SP:F:D:h", long_opts, NULL)) != -1) {
-        switch (c) {
-        case 's': sock_path = optarg; break;
-        case 'i': instance = optarg; break;
-        case 'p': policy_path = optarg; break;
-        case 'c': config_path = optarg; break;
-        case 'm':
-            if (parse_u32_cli(optarg, &max_points) != 0) {
-                fprintf(stderr, "rtdbd: invalid --max-points '%s'\n", optarg);
-                return RTDBD_EXIT_ERROR;
-            }
-            break;
-        case 'b':
-            if (parse_u32_cli(optarg, &max_subs) != 0) {
-                fprintf(stderr, "rtdbd: invalid --max-subs '%s'\n", optarg);
-                return RTDBD_EXIT_ERROR;
-            }
-            cli_max_subs = true;
-            break;
-        case 1000:
-            if (parse_u32_cli(optarg, &max_clients) != 0) {
-                fprintf(stderr, "rtdbd: invalid --max-clients '%s'\n", optarg);
-                return RTDBD_EXIT_ERROR;
-            }
-            cli_max_clients = true;
-            break;
-        case 1001:
-            if (parse_u32_cli(optarg, &initial_clients) != 0) {
-                fprintf(stderr, "rtdbd: invalid --initial-clients '%s'\n", optarg);
-                return RTDBD_EXIT_ERROR;
-            }
-            cli_initial_clients = true;
-            break;
-        case 1002:
-            if (parse_u32_cli(optarg, &initial_subs) != 0) {
-                fprintf(stderr, "rtdbd: invalid --initial-subs '%s'\n", optarg);
-                return RTDBD_EXIT_ERROR;
-            }
-            cli_initial_subs = true;
-            break;
-        case 1003:
-            if (parse_u32_cli(optarg, &max_batch) != 0) {
-                fprintf(stderr, "rtdbd: invalid --max-batch '%s'\n", optarg);
-                return RTDBD_EXIT_ERROR;
-            }
-            cli_max_batch = true;
-            break;
-        case 't':
-            if (parse_u32_cli(optarg, &timeout_ms) != 0) {
-                fprintf(stderr, "rtdbd: invalid --timeout-ms '%s'\n", optarg);
-                return RTDBD_EXIT_ERROR;
-            }
-            break;
-#ifdef INDURTDB_ENABLE_VSOA
-        case 1005:
-            {
-                uint32_t vp = 0;
-                if (parse_u32_cli(optarg, &vp) != 0 || vp > 65535u) {
-                    fprintf(stderr, "rtdbd: invalid --vsoa-port '%s'\n", optarg);
-                    return RTDBD_EXIT_ERROR;
-                }
-                g_vsoa_port = (uint16_t)vp;
-                g_vsoa_enabled = true;
-            }
-            break;
-        case 1011: g_peer_token = optarg; break;
-        case 1014:
-            { uint32_t vp = 0; if (parse_u32_cli(optarg, &vp) != 0 || vp > 65535u) return RTDBD_EXIT_ERROR;
-              g_vsoa_peer_port = (uint16_t)vp; g_vsoa_enabled = true; }
-            break;
-        case 1015: g_vsoa_peer_port_file = optarg; break;
-        case 1016: g_vsoa_peer_token_file = optarg; break;
-        case 1012: g_peer_service = optarg; break;
-        case 1013: g_pull_evidence_file = optarg; break;
-        case 1017: g_epoch_file = optarg; break;
-        case 1010:
-            {
-                struct in_addr a;
-                if (inet_pton(AF_INET, optarg, &a) != 1u || a.s_addr == htonl(INADDR_ANY)) {
-                    fprintf(stderr, "rtdbd: invalid --vsoa-bind '%s' (need concrete IPv4)\n", optarg);
-                    return RTDBD_EXIT_ERROR;
-                }
-                g_vsoa_bind = optarg;
-                g_vsoa_enabled = true;
-            }
-            break;
-        case 1006:
-            g_vsoa_port_file = optarg;
-            g_vsoa_enabled = true;
-            break;
-        case 1007:
-            g_vsoa_token_file = optarg;
-            g_vsoa_enabled = true;
-            break;
-#endif
-        case 1004:
-            if (!rtdbd_peers_set_self_addr(optarg)) {
-                fprintf(stderr, "rtdbd: invalid --sync-self-addr '%s'\n", optarg);
-                return RTDBD_EXIT_ERROR;
-            }
-            break;
-        case 1008:
-            peers_file_path = optarg;
-            break;
-        case 1009:
-            sync_node_id = optarg;
-            g_sync_node_id_global = optarg; /* P10/P11：sync_tick 用 */
-            break;
-        case 'S': supervise = true; break;
-        case 'P': pidfile = optarg; break;
-        case 'F':
-            snprintf(g_stats_file, sizeof(g_stats_file), "%s", optarg);
-            break;
-        case 'D': delta_path = optarg; break;
-        case 'h':
-            usage(stdout, argv[0]);
-            return RTDBD_EXIT_OK;
-        default: break;
-        }
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    msg[sizeof(msg) - 1] = '\0';
+    if (g_rt_obj.log_fn) {
+        g_rt_obj.log_fn(g_rt_obj.log_ctx, level, msg);
+    } else {
+        fprintf(stderr, "%s\n", msg);
     }
+}
 
-    g_max_points = max_points; /* 供监控 LIST 遍历点位表使用 */
-    const uint64_t timeout_ns = (uint64_t)timeout_ms * 1000000ULL;
+static const char* rt_copy_str(char* dst, size_t cap, const char* src,
+                               const char* dflt)
+{
+    const char* use = (src && src[0] != '\0') ? src : dflt;
+    if (!dst || cap == 0u) return NULL;
+    if (!use) { dst[0] = '\0'; return NULL; }
+    size_t n = strlen(use);
+    if (n >= cap) n = cap - 1u;
+    memcpy(dst, use, n);
+    dst[n] = '\0';
+    return dst;
+}
+
+static void embed_log_adapter(void* ctx, uint8_t level, const char* msg)
+{
+    rtdbd_runtime_t* rt = (rtdbd_runtime_t*)ctx;
+    if (rt && rt->log_fn && msg) {
+        rt->log_fn(rt->log_ctx, (int)level, msg);
+    }
+}
+
+static void embed_change_adapter(void* ctx, const rtdbd_embed_change_t* ev)
+{
+    rtdbd_runtime_t* rt = (rtdbd_runtime_t*)ctx;
+    if (rt && rt->change_fn && ev) {
+        rt->change_fn(rt->change_ctx, ev);
+    }
+}
+
+/* 复位全部运行时全局状态与模块单例（stop 后 / 下次 start 前）。 */
+static void runtime_reset_state(void)
+{
+    g_h = NULL;
+    g_max_points = 0;
+    g_max_clients = RTDBD_MAX_CLIENTS;
+    g_initial_clients = RTDBD_INITIAL_CLIENTS;
+    g_initial_sub_cap = RTDBD_SUBTAB_MIN_CAP;
+    g_conn_pool = NULL;
+    for (int i = 0; i < (int)RTDBD_MAX_CLIENTS; ++i) g_conns[i] = NULL;
+    g_conn_high = 0;
+    g_max_subs = RTDBD_CONF_DEFAULT_MAX_SUBS;
+    g_initial_subs = RTDBD_CONF_DEFAULT_INITIAL_SUBS;
+    g_max_batch = RTDBD_CONF_DEFAULT_MAX_BATCH;
+    g_timeout_ns = 0u;
+    g_defer_executed = 0u;
+    g_defer_stale = 0u;
+    g_defer_unavailable = 0u;
+    memset(g_quality, 0, sizeof(g_quality));
+    g_timeout_disabled = false;
+    g_last_scan_mono_ns = 0u;
+    g_listen_fd = -1;
+    g_uds_enabled = false;
+    g_uds_bound = false;
+    g_fds = NULL;
+    g_fds_cap = 0;
+    g_stats_file[0] = '\0';
+    g_sync_node_id_global = NULL;
+    g_epoch_file = NULL;
+    memset(g_pull_source_node_id, 0, sizeof(g_pull_source_node_id));
+    g_pull_source_epoch = 0u;
+#ifdef INDURTDB_ENABLE_VSOA
+    g_vsoa = NULL;
+    g_vsoa_peer = NULL;
+    g_connector = NULL;
+    g_vsoa_enabled = false;
+    g_vsoa_admin_enabled = false;
+    g_vsoa_peer_enabled = false;
+    g_vsoa_port = 0u;
+    g_vsoa_port_file = NULL;
+    g_vsoa_bind = NULL;
+    g_vsoa_peer_port = 18998u;
+    g_vsoa_peer_port_file = NULL;
+    g_vsoa_peer_token_file = NULL;
+    g_vsoa_token_file = NULL;
+    g_peer_token = NULL;
+    g_peer_service = NULL;
+    g_pull_evidence_file = NULL;
+    g_vsoa_port_file_written = false;
+    g_vsoa_peer_port_file_written = false;
+#endif
+    memset(&g_policy, 0, sizeof(g_policy));
+    memset(&g_audit, 0, sizeof(g_audit));
+    rtdbd_conf_init(&g_conf);
     irt_logbuf_init(&g_logbuf);
-    rtdbd_stats_mark_start();   /* v3.7 B1：记录启动时刻，供 uptime 计算 */
+    irt_logbuf_set_global_sink(NULL, NULL);
+    memset(g_log_out, 0, sizeof(g_log_out));
+    memset(g_set_subs_ids, 0, sizeof(g_set_subs_ids));
+    memset(g_batch_read_resp, 0, sizeof(g_batch_read_resp));
+    memset(g_batch_write_req, 0, sizeof(g_batch_write_req));
+    memset(g_batch_write_resp, 0, sizeof(g_batch_write_resp));
+    memset(&g_policy, 0, sizeof(g_policy));
+    rtdbd_epoch_reset();
+    rtdbd_stats_reset();
+    rtdbd_peers_reset();
+    rtdbd_defer_reset();
+    rtdbd_sub_snapshot_clear();
+    rtdbd_snapshot_apply_reset();
+    rtdbd_notify_latency_reset();
+    rtdbd_sink_clear();
+#ifdef INDURTDB_ENABLE_VSOA
+    rtdbd_connector_reset_state();
+#endif
+}
 
-    /* ---- B3 fail-fast 阶段 1/3：服务参数校验（在 initialize 之前，纯参数、不触 shm） ---- */
-    if (!instance || instance[0] == '\0') {
-        fprintf(stderr, "rtdbd: invalid --instance (empty)\n");
-        return RTDBD_EXIT_ERROR;
+/* 关闭连接、排空/丢弃出站队列、释放前端与共享内存（供 stop 与 start 失败共用）。 */
+static void runtime_teardown(bool keep_shm, bool graceful)
+{
+#ifdef INDURTDB_ENABLE_VSOA
+    if (g_connector) {
+        rtdbd_connector_destroy(g_connector);
+        g_connector = NULL;
+        rtdbd_connector_reset_state();
     }
-    {
-        /* instance 会进入共享内存段名 /indurtdb_<id>，须为安全字符集 */
-        for (const char* q = instance; *q; ++q) {
-            int okc = (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
-                      (*q >= '0' && *q <= '9') || *q == '_' || *q == '-';
-            if (!okc) {
-                fprintf(stderr,
-                        "rtdbd: invalid --instance '%s' (allowed: [A-Za-z0-9_-])\n", instance);
-                return RTDBD_EXIT_ERROR;
+    if (g_vsoa_peer) { rtdbd_vsoa_adapter_destroy(g_vsoa_peer); g_vsoa_peer = NULL; }
+    if (g_vsoa)      { rtdbd_vsoa_adapter_destroy(g_vsoa); g_vsoa = NULL; }
+    if (g_vsoa_port_file && g_vsoa_port_file_written) {
+        unlink(g_cfg_vsoa_port_file);
+        g_vsoa_port_file_written = false;
+    }
+    if (g_vsoa_peer_port_file && g_vsoa_peer_port_file_written) {
+        unlink(g_cfg_vsoa_peer_port_file);
+        g_vsoa_peer_port_file_written = false;
+    }
+#endif
+    free(g_fds);
+    g_fds = NULL;
+    g_fds_cap = 0;
+
+    if (graceful) {
+        /* ---- B2 优雅退出：限时 best-effort 排空所有出站队列 ---- */
+        int64_t deadline_ms = (int64_t)RTDBD_SHUTDOWN_DELAY_SEC * 1000;
+        while (deadline_ms > 0) {
+            struct pollfd pfd[RTDBD_MAX_CLIENTS];
+            int np = 0;
+            for (int i = 0; i < (int)g_max_clients; ++i) {
+                rtdbd_conn_t* c = g_conns[i];
+                if (c && c->fd >= 0 && c->outq_count > 0) {
+                    pfd[np].fd = c->fd;
+                    pfd[np].events = POLLOUT;
+                    pfd[np].revents = 0;
+                    np++;
+                }
+            }
+            if (np == 0) break;
+
+            int slice = (deadline_ms < 100) ? (int)deadline_ms : 100;
+            int pr = poll(pfd, (nfds_t)np, slice);
+            if (pr < 0) {
+                if (errno == EINTR) { deadline_ms -= slice; continue; }
+                break;
+            }
+            deadline_ms -= slice;
+            if (pr == 0) continue;
+
+            for (int i = 0; i < np; ++i) {
+                if (!(pfd[i].revents & POLLOUT)) continue;
+                for (int k = 0; k < (int)g_max_clients; ++k) {
+                    rtdbd_conn_t* c = g_conns[k];
+                    if (c && c->fd == pfd[i].fd && c->outq_count > 0) {
+                        (void)outq_flush(c);
+                        break;
+                    }
+                }
             }
         }
     }
-    /* --max-points 上界：段布局偏移存在 uint32 字段，且 mmap/ftruncate 规模
-     * 直接由点数决定。给一个远大于实用（默认 10000）但不会溢出布局的硬上限，
-     * 挡住 --max-points -1（会变 UINT32_MAX）这类输入。 */
-    if (max_points == 0 || max_points > RTDBD_MAX_POINTS_LIMIT) {
-        fprintf(stderr, "rtdbd: invalid --max-points (must be in [1,%u])\n",
-                (unsigned)RTDBD_MAX_POINTS_LIMIT);
-        return RTDBD_EXIT_ERROR;
+
+    for (int i = 0; i < (int)g_max_clients; ++i) {
+        rtdbd_conn_t* c = g_conns[i];
+        if (c) conn_discard_outq(c);
     }
-    if (!sock_path || sock_path[0] == '\0' ||
-        strlen(sock_path) >= sizeof(((struct sockaddr_un*)0)->sun_path)) {
-        fprintf(stderr, "rtdbd: invalid --socket (empty or too long)\n");
-        return RTDBD_EXIT_ERROR;
+    for (int i = 0; i < (int)g_max_clients; ++i) {
+        rtdbd_conn_t* c = g_conns[i];
+        if (c && c->fd >= 0) { close(c->fd); c->fd = -1; }
+    }
+    conn_pool_free();
+
+    if (g_listen_fd >= 0) { close(g_listen_fd); g_listen_fd = -1; }
+    if (g_uds_bound && g_cfg_socket[0]) {
+        unlink(g_cfg_socket);
+        g_uds_bound = false;
     }
 
-#ifdef INDURTDB_OS_LINUX
-    if (supervise) {
-        return supervise_loop(argc, argv, pidfile, sock_path);
+    if (g_h) {
+        if (keep_shm) indurtdb_h_detach(g_h);
+        else          indurtdb_h_close(g_h);
+        g_h = NULL;
+    }
+    runtime_reset_state();
+}
+
+/* start 失败时先尽量保留资源语义（配置/自检失败保留既有段），再复位。 */
+static int runtime_start_fail(int code)
+{
+    runtime_teardown(true, false);
+    return code;
+}
+
+void rtdbd_embed_cfg_init(rtdbd_embed_cfg_t* cfg)
+{
+    if (!cfg) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->instance      = "default";
+    cfg->socket_path   = "/run/indurtdb/default.sock";
+    cfg->stats_file    = "/tmp/rtdbd.stats";
+    cfg->max_points    = 10000u;
+    cfg->vsoa_peer_port = 18998u;
+    cfg->enable_uds    = true;
+}
+
+const char* rtdbd_embed_strerror(int status)
+{
+    switch (status) {
+    case RTDBD_EMBED_OK:            return "ok";
+    case RTDBD_EMBED_ERR_GENERAL:   return "general error";
+    case RTDBD_EMBED_ERR_CONFIG:    return "config validation failed";
+    case RTDBD_EMBED_ERR_SHM:       return "shared memory init failed";
+    case RTDBD_EMBED_ERR_SELFCHECK: return "self-check failed";
+    case RTDBD_EMBED_ERR_ARG:       return "invalid argument";
+    case RTDBD_EMBED_ERR_STATE:     return "invalid runtime state";
+    case RTDBD_EMBED_ERR_IO:        return "io error";
+    default:                        return "unknown";
+    }
+}
+
+int rtdbd_embed_start(const rtdbd_embed_cfg_t* cfg, rtdbd_runtime_t** out)
+{
+    if (!cfg || !out) return RTDBD_EMBED_ERR_ARG;
+    *out = NULL;
+    if (g_active_rt && g_active_rt->started && !g_active_rt->stopped) {
+        return RTDBD_EMBED_ERR_STATE; /* 单进程单 runtime（单线程串行契约） */
+    }
+
+    memset(&g_rt_obj, 0, sizeof(g_rt_obj));
+    g_rt_obj.log_fn = cfg->log_fn;
+    g_rt_obj.log_ctx = cfg->log_ctx;
+    g_rt_obj.change_fn = cfg->change_fn;
+    g_rt_obj.change_ctx = cfg->change_ctx;
+
+    runtime_reset_state();
+    if (cfg->log_fn) {
+        irt_logbuf_set_sink(&g_logbuf, embed_log_adapter, &g_rt_obj);
+        irt_logbuf_set_global_sink(embed_log_adapter, &g_rt_obj);
+    }
+    if (cfg->change_fn) rtdbd_sink_set(embed_change_adapter, &g_rt_obj);
+
+    if (!cfg->instance || cfg->instance[0] == '\0') {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR, "rtdbd: invalid --instance (empty)");
+        return runtime_start_fail(RTDBD_EMBED_ERR_ARG);
+    }
+
+    /* ---- 深拷贝配置字符串（空/NULL 取默认；与 CLI 默认一致） ---- */
+    rt_copy_str(g_cfg_instance, sizeof(g_cfg_instance), cfg->instance, "default");
+    rt_copy_str(g_cfg_socket, sizeof(g_cfg_socket), cfg->socket_path,
+                "/run/indurtdb/default.sock");
+    rt_copy_str(g_cfg_policy, sizeof(g_cfg_policy), cfg->policy_path, NULL);
+    rt_copy_str(g_cfg_config, sizeof(g_cfg_config), cfg->config_path, NULL);
+    rt_copy_str(g_cfg_delta, sizeof(g_cfg_delta), cfg->delta_file, NULL);
+    rt_copy_str(g_stats_file, sizeof(g_stats_file), cfg->stats_file,
+                "/tmp/rtdbd.stats");
+    rt_copy_str(g_cfg_sync_node_id, sizeof(g_cfg_sync_node_id), cfg->sync_node_id, NULL);
+    rt_copy_str(g_cfg_sync_self_addr, sizeof(g_cfg_sync_self_addr),
+                cfg->sync_self_addr, NULL);
+    rt_copy_str(g_cfg_peers_file, sizeof(g_cfg_peers_file), cfg->peers_file, NULL);
+    rt_copy_str(g_cfg_pull_evidence_file, sizeof(g_cfg_pull_evidence_file),
+                cfg->pull_evidence_file, NULL);
+    rt_copy_str(g_cfg_epoch_file, sizeof(g_cfg_epoch_file), cfg->epoch_file, NULL);
+    rt_copy_str(g_cfg_vsoa_port_file, sizeof(g_cfg_vsoa_port_file),
+                cfg->vsoa_port_file, NULL);
+    rt_copy_str(g_cfg_vsoa_token_file, sizeof(g_cfg_vsoa_token_file),
+                cfg->vsoa_token_file, NULL);
+    rt_copy_str(g_cfg_vsoa_bind, sizeof(g_cfg_vsoa_bind), cfg->vsoa_bind, NULL);
+    rt_copy_str(g_cfg_vsoa_peer_port_file, sizeof(g_cfg_vsoa_peer_port_file),
+                cfg->vsoa_peer_port_file, NULL);
+    rt_copy_str(g_cfg_vsoa_peer_token_file, sizeof(g_cfg_vsoa_peer_token_file),
+                cfg->vsoa_peer_token_file, NULL);
+    rt_copy_str(g_cfg_peer_token, sizeof(g_cfg_peer_token), cfg->peer_token, NULL);
+    rt_copy_str(g_cfg_peer_service, sizeof(g_cfg_peer_service), cfg->peer_service, NULL);
+
+    const uint32_t max_points = cfg->max_points ? cfg->max_points : 10000u;
+    const uint32_t timeout_ms = cfg->timeout_ms;
+    bool vsoa_admin = cfg->enable_vsoa_admin;
+    bool vsoa_peer = cfg->enable_vsoa_peer;
+    g_uds_enabled = cfg->enable_uds;
+
+    /* ---- fail-fast 阶段 1/3：服务参数校验（与 CLI 同文案/语义） ---- */
+    if (!g_cfg_instance[0]) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR, "rtdbd: invalid --instance (empty)");
+        return runtime_start_fail(RTDBD_EMBED_ERR_ARG);
+    }
+    for (const char* q = g_cfg_instance; *q; ++q) {
+        int okc = (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
+                  (*q >= '0' && *q <= '9') || *q == '_' || *q == '-';
+        if (!okc) {
+            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                            "rtdbd: invalid --instance '%s' (allowed: [A-Za-z0-9_-])",
+                            g_cfg_instance);
+            return runtime_start_fail(RTDBD_EMBED_ERR_ARG);
+        }
+    }
+    if (max_points == 0u || max_points > RTDBD_MAX_POINTS_LIMIT) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: invalid --max-points (must be in [1,%u])",
+                        (unsigned)RTDBD_MAX_POINTS_LIMIT);
+        return runtime_start_fail(RTDBD_EMBED_ERR_ARG);
+    }
+    if (g_uds_enabled &&
+        (!g_cfg_socket[0] ||
+         strlen(g_cfg_socket) >= sizeof(((struct sockaddr_un*)0)->sun_path))) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR, "rtdbd: invalid --socket (empty or too long)");
+        return runtime_start_fail(RTDBD_EMBED_ERR_ARG);
+    }
+
+#ifdef INDURTDB_ENABLE_VSOA
+    if (g_cfg_vsoa_bind[0] && !rtdbd_connector_bind_addr_valid(g_cfg_vsoa_bind)) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: invalid --vsoa-bind '%s' (need concrete IPv4)",
+                        g_cfg_vsoa_bind);
+        return runtime_start_fail(RTDBD_EMBED_ERR_ARG);
     }
 #endif
 
-    signal(SIGPIPE, SIG_IGN);
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
-    signal(SIGUSR1, on_signal);   /* v3.7 B1：请求 dump 运行统计 */
+    /* ---- 配置解析（YAML 容量/分区/同步；须在 epoch/peers 生效前） ---- */
+    if (g_cfg_config[0]) {
+        uint32_t cline = 0;
+        if (rtdbd_conf_load(&g_conf, g_cfg_config, &cline) != 0) {
+            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                            "rtdbd: invalid config '%s': line %u",
+                            g_cfg_config, (unsigned)cline);
+            return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
+        }
+    } else {
+        rtdbd_conf_init(&g_conf);
+    }
+    g_conf.normalize_source_ts = cfg->normalize_source_ts_ns ? 1u : 0u;
 
-    /* issue #32：复合 epoch 的节点索引绑定（--sync-node-id 的 FNV-1a 低 16 位）。
-     * 并发双向写不再产生相同的 epoch，消除"同 epoch 数据分裂"。
-     * 未配置 node_id ⇒ 索引 0（单节点/无同步部署）；多节点部署必须配置唯一
-     * node_id。须在 sidecar 恢复上一次 epoch 之前完成绑定。 */
-    rtdbd_epoch_bind_node(sync_node_id);
-    fprintf(stderr, "rtdbd: epoch node index=%u (node_id=%s)\n",
-            (unsigned)rtdbd_epoch_node_index(),
-            (sync_node_id && sync_node_id[0]) ? sync_node_id : "(unset)");
-    if (peers_file_path && (!sync_node_id || sync_node_id[0] == '\0')) {
-        fprintf(stderr,
-                "rtdbd: ERROR: --peers-file set but --sync-node-id missing; "
-                "epoch node index defaults to 0 and concurrent writes may collide "
-                "(issue #32)\n");
+    /* issue #42：sync: 段作为默认值；CLI/embed 显式字段优先。 */
+    const bool sync_self_addr_explicit = g_cfg_sync_self_addr[0] != '\0';
+    if (g_conf.sync_node_id[0] && !g_cfg_sync_node_id[0]) {
+        memcpy(g_cfg_sync_node_id, g_conf.sync_node_id, sizeof(g_cfg_sync_node_id));
+    }
+    if (g_conf.sync_self_addr[0] && !g_cfg_sync_self_addr[0]) {
+        memcpy(g_cfg_sync_self_addr, g_conf.sync_self_addr, sizeof(g_cfg_sync_self_addr));
+    }
+    if (g_conf.sync_peers_file[0] && !g_cfg_peers_file[0]) {
+        memcpy(g_cfg_peers_file, g_conf.sync_peers_file, sizeof(g_cfg_peers_file));
+    }
+    if (g_conf.sync_enabled == RTDBD_CONF_SYNC_ENABLED_TRUE) {
+#ifndef INDURTDB_ENABLE_VSOA
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: config sync.enabled=true requires INDURTDB_ENABLE_VSOA=ON");
+        return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
+#else
+        /* 仅当 CLI/embed 未显式开启 VSOA 前端时，由 YAML 请求同步（admin+peer）。 */
+        if (!vsoa_admin && !vsoa_peer) {
+            vsoa_admin = true;
+            vsoa_peer = true;
+        }
+#endif
+    }
+    const bool want_vsoa = vsoa_admin || vsoa_peer;
+#ifndef INDURTDB_ENABLE_VSOA
+    if (want_vsoa) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: VSOA requested but built with INDURTDB_ENABLE_VSOA=OFF");
+        return runtime_start_fail(RTDBD_EMBED_ERR_ARG);
+    }
+#endif
+
+    g_max_points = max_points;
+    g_timeout_ns = (uint64_t)timeout_ms * 1000000ULL;
+    rtdbd_defer_queue_init(rtdbd_defer_global());
+    rtdbd_peers_set_boot_id(rtdbd_boot_id_generate());
+    rtdbd_stats_mark_start();
+    rtdbd_epoch_bind_node(g_cfg_sync_node_id[0] ? g_cfg_sync_node_id : NULL);
+    runtime_start_diag(RTDBD_LOG_INFO, "rtdbd: epoch node index=%u (node_id=%s)",
+                       (unsigned)rtdbd_epoch_node_index(),
+                       g_cfg_sync_node_id[0] ? g_cfg_sync_node_id : "(unset)");
+    if (g_cfg_peers_file[0] && !g_cfg_sync_node_id[0]) {
+        runtime_start_diag(RTDBD_LOG_ERROR,
+                           "rtdbd: ERROR: --peers-file set but --sync-node-id missing; "
+                           "epoch node index defaults to 0 and concurrent writes may collide "
+                           "(issue #32)");
     }
 
-    static irt_policy_t policy;
-    irt_policy_init(&policy);
-    if (policy_path) {
+    /* self_addr 必须先于 peers-file 加载生效。YAML 中非法值按配置错误(2)处理，
+     * 使 supervisor 停止 respawn；CLI/embed 显式字段保持既有 ERR_ARG/退出码 1。 */
+    if (g_cfg_sync_self_addr[0]) {
+        if (!rtdbd_peers_set_self_addr(g_cfg_sync_self_addr)) {
+            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                            "rtdbd: invalid --sync-self-addr '%s'", g_cfg_sync_self_addr);
+            return runtime_start_fail(sync_self_addr_explicit ? RTDBD_EMBED_ERR_ARG
+                                                              : RTDBD_EMBED_ERR_CONFIG);
+        }
+    }
+
+    /* 策略文件（deny by default） */
+    irt_policy_init(&g_policy);
+    if (g_cfg_policy[0]) {
         uint32_t pline = 0;
-        int      prc   = irt_policy_load(&policy, policy_path, &pline);
+        int prc = irt_policy_load(&g_policy, g_cfg_policy, &pline);
         if (prc != IRT_POLICY_OK) {
             if (pline > 0) {
                 irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
                                 "rtdbd: invalid policy %s: line %u: %s",
-                                policy_path, pline, irt_policy_strerror(prc));
+                                g_cfg_policy, pline, irt_policy_strerror(prc));
             } else {
                 irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
                                 "rtdbd: failed to load policy %s: %s",
-                                policy_path, irt_policy_strerror(prc));
+                                g_cfg_policy, irt_policy_strerror(prc));
             }
-            /* 策略属配置：以配置校验退出码终止，supervisor/systemd 才会
-             * 停止 respawn（否则坏策略会触发无限重启循环）。 */
-            return RTDBD_EXIT_CONFIG;
+            return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
         }
     }
 
-    /* v3.12 M3.3 切片 E：加载 --peers-file 初始成员表（配置来源）。
-     * self_addr 已在 getopt 阶段经 --sync-self-addr 设好，故自地址校验生效。
-     * 加载失败（格式错/含自地址）→ 以配置校验退出码终止，避免无限重启。 */
-    if (peers_file_path) {
-        if (rtdbd_peers_load_file(peers_file_path) != 0) {
+    /* peers-file 初始成员表 */
+    if (g_cfg_peers_file[0]) {
+        if (rtdbd_peers_load_file(g_cfg_peers_file) != 0) {
             irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
                             "rtdbd: failed to load --peers-file %s "
                             "(format error or contains self address)",
-                            peers_file_path);
-            return RTDBD_EXIT_CONFIG;
+                            g_cfg_peers_file);
+            return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
         }
     }
+    irt_audit_init(&g_audit);
 
-    static irt_audit_t audit;
-    irt_audit_init(&audit);
+    /* ---- 容量解析：CLI/embed 显式字段覆盖 YAML ---- */
+    const bool cli_max_clients     = cfg->max_clients != 0u;
+    const bool cli_initial_clients = cfg->initial_clients != 0u;
+    const bool cli_max_subs        = cfg->max_subs != 0u;
+    const bool cli_initial_subs    = cfg->initial_subs != 0u;
+    const bool cli_max_batch       = cfg->max_batch != 0u;
+    uint32_t max_clients     = cli_max_clients ? cfg->max_clients
+                                             : g_conf.max_clients;
+    uint32_t initial_clients = cli_initial_clients ? cfg->initial_clients
+                                                   : g_conf.initial_clients;
+    if (!cli_initial_clients &&
+        !(g_conf.caps_present & RTDBD_CONF_HAS_INITIAL_CLIENTS) &&
+        initial_clients > max_clients) {
+        initial_clients = max_clients;
+    }
+    uint32_t max_subs = cli_max_subs ? cfg->max_subs : g_conf.max_subs_per_conn;
+    uint32_t initial_subs = cli_initial_subs ? cfg->initial_subs
+                                             : g_conf.initial_subs_per_conn;
+    if (!cli_initial_subs &&
+        !(g_conf.caps_present & RTDBD_CONF_HAS_INITIAL_SUBS) &&
+        initial_subs > max_subs) {
+        initial_subs = max_subs;
+    }
+    uint32_t max_batch = cli_max_batch ? cfg->max_batch : g_conf.max_batch;
 
-    /* ---- v3.9 T5：解析分区白名单/别名（与点位同文件的 `points:` 之前键）。
-     * 与 policy / 点位段同一 fail-fast 约定：格式错误 → exit 2（保留段）。 ---- */
-    static rtdbd_conf_t conf;
-    if (config_path) {
-        uint32_t cline = 0;
-        if (rtdbd_conf_load(&conf, config_path, &cline) != 0) {
-            fprintf(stderr, "rtdbd: invalid config '%s': line %u\n",
-                    config_path, (unsigned)cline);
-            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
-                            "rtdbd: config invalid at line %u", (unsigned)cline);
-            return RTDBD_EXIT_CONFIG;
-        }
-    } else {
-        rtdbd_conf_init(&conf);
+    if (max_clients == 0u || max_clients > RTDBD_MAX_CLIENTS) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: invalid max_clients (must be in [1,%u])",
+                        (unsigned)RTDBD_MAX_CLIENTS);
+        return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
     }
-
-    if (!cli_max_clients) max_clients = conf.max_clients;
-    if (!cli_initial_clients) {
-        initial_clients = conf.initial_clients;
-        if (!(conf.caps_present & RTDBD_CONF_HAS_INITIAL_CLIENTS) &&
-            initial_clients > max_clients)
-            initial_clients = max_clients;
+    if (initial_clients == 0u || initial_clients > max_clients) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: invalid initial_clients (must be in [1,%u])",
+                        (unsigned)max_clients);
+        return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
     }
-    if (!cli_max_subs) max_subs = conf.max_subs_per_conn;
-    if (!cli_initial_subs) {
-        initial_subs = conf.initial_subs_per_conn;
-        /* 兼容旧的 --max-subs N（N < 默认 initial_subs）：未显式配置初始容量时
-         * 收敛到上限，避免只调低每连接订阅数反而启动失败。 */
-        if (!(conf.caps_present & RTDBD_CONF_HAS_INITIAL_SUBS) && initial_subs > max_subs)
-            initial_subs = max_subs;
+    if (max_subs == 0u || max_subs > RTDBD_SUB_MAX_PER_CONN) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: invalid %s (must be in [1,%u])",
+                        cli_max_subs ? "--max-subs" : "max_subs_per_conn",
+                        (unsigned)RTDBD_SUB_MAX_PER_CONN);
+        return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
     }
-    if (!cli_max_batch) max_batch = conf.max_batch;
-
-    if (max_clients == 0 || max_clients > RTDBD_MAX_CLIENTS) {
-        fprintf(stderr, "rtdbd: invalid max_clients (must be in [1,%u])\n",
-                (unsigned)RTDBD_MAX_CLIENTS);
-        return RTDBD_EXIT_CONFIG;
+    if (initial_subs == 0u || initial_subs > max_subs) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: invalid initial_subs_per_conn (must be in [1,%u])",
+                        (unsigned)max_subs);
+        return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
     }
-    if (initial_clients == 0 || initial_clients > max_clients) {
-        fprintf(stderr, "rtdbd: invalid initial_clients (must be in [1,%u])\n",
-                (unsigned)max_clients);
-        return RTDBD_EXIT_CONFIG;
-    }
-    if (max_subs == 0 || max_subs > RTDBD_SUB_MAX_PER_CONN) {
-        fprintf(stderr, "rtdbd: invalid %s (must be in [1,%u])\n",
-                cli_max_subs ? "--max-subs" : "max_subs_per_conn",
-                (unsigned)RTDBD_SUB_MAX_PER_CONN);
-        return RTDBD_EXIT_CONFIG;
-    }
-    if (initial_subs == 0 || initial_subs > max_subs) {
-        fprintf(stderr, "rtdbd: invalid initial_subs_per_conn (must be in [1,%u])\n",
-                (unsigned)max_subs);
-        return RTDBD_EXIT_CONFIG;
-    }
-    if (max_batch == 0 || max_batch > RTDBD_BATCH_MAX) {
-        fprintf(stderr, "rtdbd: invalid max_batch (must be in [1,%u])\n",
-                (unsigned)RTDBD_BATCH_MAX);
-        return RTDBD_EXIT_CONFIG;
+    if (max_batch == 0u || max_batch > RTDBD_BATCH_MAX) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: invalid max_batch (must be in [1,%u])",
+                        (unsigned)RTDBD_BATCH_MAX);
+        return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
     }
     g_max_clients = max_clients;
+    g_max_subs = max_subs;
+    g_initial_subs = initial_subs;
+    g_max_batch = max_batch;
 
-    /* v3.9 T5：改用句柄 API 打开实例（分区感知 API 只存在于句柄层）。 */
-    indurtdb_cfg_t cfg;
-    cfg.max_points      = max_points;
-    /* v3.10 D7：段订阅者槽位固定 RTDBD_MAX_CLIENTS，与 --max-subs（每连接上限）无关。 */
-    cfg.max_subscribers = RTDBD_MAX_CLIENTS;
-    /* P11：检测共享内存段是否已在（owner=新建、attach=进程重启段仍在）。 */
-    char shm_name[128] = {0};
-    snprintf(shm_name, sizeof(shm_name), "/indurtdb_%s", instance);
+    /* ---- 共享内存段打开（owner/attach） ---- */
+    indurtdb_cfg_t icfg;
+    icfg.max_points      = max_points;
+    icfg.max_subscribers = RTDBD_MAX_CLIENTS;
+    char shm_name[160] = {0};
+    snprintf(shm_name, sizeof(shm_name), "/indurtdb_%s", g_cfg_instance);
     int probe_fd = shm_open(shm_name, O_RDONLY, 0);
     const bool segment_existed = (probe_fd >= 0);
     if (probe_fd >= 0) close(probe_fd);
 
-    if (indurtdb_h_open(&g_h, instance, &cfg) != 0) {
+    if (indurtdb_h_open(&g_h, g_cfg_instance, &icfg) != 0) {
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
                         "rtdbd: indurtdb_h_open failed: %s", indurtdb_get_last_error());
-        return RTDBD_EXIT_SHM;
+        return runtime_start_fail(RTDBD_EMBED_ERR_SHM);
     }
 
-    /* P11：仅 attach 既有段时恢复 sidecar epoch；整机重启新建段忽略旧 sidecar。 */
-    if (g_epoch_file && segment_existed) {
+    /* P11：仅 attach 既有段时恢复 sidecar epoch */
+    if (g_cfg_epoch_file[0] && segment_existed) {
+        g_epoch_file = g_cfg_epoch_file;
         FILE* ef = fopen(g_epoch_file, "r");
         if (ef) {
             char text[512] = {0};
             size_t got = fread(text, 1u, sizeof(text) - 1u, ef);
-            if (got == 0u) { text[0] = '\0'; }
+            if (got == 0u) text[0] = '\0';
             fclose(ef);
             char einst[64] = {0}, enode[64] = {0};
             uint64_t eepoch = 0u, ecreated = 0u;
             uint32_t efmt = RTDBD_EPOCH_FILE_FMT_LEGACY;
             if (rtdbd_epoch_file_parse(text, einst, sizeof(einst), &eepoch, &efmt,
                                        enode, sizeof(enode), &ecreated) &&
-                strcmp(einst, instance) == 0 &&
+                strcmp(einst, g_cfg_instance) == 0 &&
                 rtdbd_epoch_restore_allowed(true, eepoch, rtdbd_epoch_current())) {
-                /* issue #32：按 sidecar 显式格式版本恢复（fmt=2 原样；旧纯序号
-                 * 才 rebase），不做位型猜测（对端复合值的低位是对端索引）。 */
                 const uint64_t restored =
                     rtdbd_epoch_restore_value(efmt, eepoch, rtdbd_epoch_node_index());
                 rtdbd_epoch_advance_to(restored);
@@ -2735,74 +2745,57 @@ int main(int argc, char** argv)
                                 (unsigned long long)eepoch, g_epoch_file);
             }
         }
+    } else if (g_cfg_epoch_file[0]) {
+        g_epoch_file = g_cfg_epoch_file;
     }
 
-    /* ---- B3 fail-fast 阶段 2/3：点位配置校验 ----
-     * load_config 失败 → exit 2。
-     * 校验严格性分档（向后兼容关键）：
-     *   - 给了 --config：本次启动显式应用的语义必须合法，非法即 exit 2；
-     *   - 未给 --config：段内 meta 来自历史残留（可能是 v3.6 时代经 SET_META
-     *     写入的、当时合法的值），只告警不致命，避免旧部署被"砖化"。 */
-    if (config_path && indurtdb_h_load_config(g_h, config_path) != 0) {
-        fprintf(stderr, "rtdbd: invalid config '%s': %s\n",
-                config_path, indurtdb_get_last_error());
+    /* ---- 点位配置加载（失败保留段：detach） ---- */
+    if (g_cfg_config[0] && indurtdb_h_load_config(g_h, g_cfg_config) != 0) {
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
-                        "rtdbd: load config failed: %s", indurtdb_get_last_error());
-        /* 保留段：**不调用** indurtdb_h_close —— 它作为 owner 会 shm_unlink 段；
-         * 本进程无 detach，直接返回即可（退出即 unmap，段与点位/值原样保留）。 */
-        return RTDBD_EXIT_CONFIG;
+                        "rtdbd: invalid config '%s': %s",
+                        g_cfg_config, indurtdb_get_last_error());
+        return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
     }
 
-    /* ---- B4：回放 delta（在 base 之上叠加运行时变更），随后启用后续追加 ----
-     * 顺序**必须**是 load_config(base) → replay(delta) → 校验 → 服务：
-     * load_config 会无条件覆盖槽位，若先回放再 load_config，base 会把运行时
-     * DELETE 掉的点"复活"、把 RENAME 的结果覆盖回原名 —— B4 的承诺对 base
-     * 配置点（最常见的操作对象）完全失效。 */
-    if (delta_path) {
-        int applied = indurtdb_h_delta_replay(g_h, delta_path);
+    /* ---- delta 回放 + 启用 ---- */
+    if (g_cfg_delta[0]) {
+        int applied = indurtdb_h_delta_replay(g_h, g_cfg_delta);
         if (applied < 0) {
-            fprintf(stderr, "rtdbd: delta replay failed for '%s': %s\n",
-                    delta_path, indurtdb_get_last_error());
             irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
-                            "rtdbd: delta replay failed: %s", indurtdb_get_last_error());
-            return RTDBD_EXIT_CONFIG;   /* 保留段（不 close，避免 unlink） */
+                            "rtdbd: delta replay failed for '%s': %s",
+                            g_cfg_delta, indurtdb_get_last_error());
+            return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
         }
-        if (indurtdb_h_enable_delta(g_h, delta_path) != INDURTDB_OK) {
-            fprintf(stderr, "rtdbd: cannot open delta file '%s': %s\n",
-                    delta_path, indurtdb_get_last_error());
+        if (indurtdb_h_enable_delta(g_h, g_cfg_delta) != INDURTDB_OK) {
             irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
-                            "rtdbd: delta enable failed: %s", indurtdb_get_last_error());
-            return RTDBD_EXIT_CONFIG;   /* 保留段（不 close，避免 unlink） */
+                            "rtdbd: cannot open delta file '%s': %s",
+                            g_cfg_delta, indurtdb_get_last_error());
+            return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
         }
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                        "rtdbd: delta '%s' replayed %d record(s)", delta_path, applied);
+                        "rtdbd: delta '%s' replayed %d record(s)",
+                        g_cfg_delta, applied);
     }
 
+    /* ---- 点位配置校验 + 百分比死区告警 ---- */
     {
         uint32_t bad = 0;
         uint32_t vfield = 0;
         const char* vreason = NULL;
         int verr = rtdbd_validate_config(g_h, &bad, &vfield, &vreason);
-        if (verr != INDURTDB_CFG_OK && config_path) {
-            fprintf(stderr,
-                    "rtdbd: invalid point config: point %u: %s (field=%u)\n",
-                    (unsigned)bad,
-                    vreason ? vreason : "invalid", (unsigned)vfield);
+        if (verr != INDURTDB_CFG_OK && g_cfg_config[0]) {
             irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
-                            "rtdbd: config invalid at point %u: %s",
-                            (unsigned)bad, vreason ? vreason : "invalid");
-            return RTDBD_EXIT_CONFIG;   /* 保留段（不 close，避免 unlink） */
+                            "rtdbd: invalid point config: point %u: %s (field=%u)",
+                            (unsigned)bad,
+                            vreason ? vreason : "invalid", (unsigned)vfield);
+            return runtime_start_fail(RTDBD_EMBED_ERR_CONFIG);
         }
         if (bad != 0) {
-            /* 残留段：告警继续服务，避免历史部署无法启动 */
             irt_logbuf_emit(&g_logbuf, RTDBD_LOG_WARN,
                             "rtdbd: legacy segment has invalid meta at point %u: %s "
                             "(continuing; fix config or clear segment to remove)",
                             (unsigned)bad, vreason ? vreason : "invalid");
         }
-
-        /* 非致命提示：百分比死区但量程跨度无效 → 阈值退化为 0，死区永不触发。
-         * 刻意只告警不拒绝：百分比死区与 EUR 位正交，配置本身合法。 */
         for (uint32_t id = 0; id < g_max_points; ++id) {
             indurtdb_point_t pt;
             if (indurtdb_h_read_point(g_h, id, &pt) != 0 || pt.name[0] == '\0') continue;
@@ -2818,162 +2811,197 @@ int main(int argc, char** argv)
         }
     }
 
-    /* ---- B3 fail-fast 阶段 3/3：启动自检（段头 magic/version） ---- */
+    /* ---- 启动自检 ---- */
     if (indurtdb_h_self_check(g_h) != INDURTDB_HEALTH_OK) {
-        fprintf(stderr, "rtdbd: self-check failed: %s\n", indurtdb_get_last_error());
         irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
                         "rtdbd: self-check failed: %s", indurtdb_get_last_error());
-        return RTDBD_EXIT_SELFCHECK;   /* 保留段（不 close，避免 unlink） */
+        return runtime_start_fail(RTDBD_EMBED_ERR_SELFCHECK);
     }
 
-    init_timeout_scan(timeout_ns);
+    init_timeout_scan(g_timeout_ns);
 
-    unlink(sock_path);
-
-    int listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (listen_fd < 0) {
-        perror("socket");
-        return 1;
+    /* ---- UDS 监听（enable_uds 开关） ---- */
+    if (g_uds_enabled) {
+        unlink(g_cfg_socket);
+        g_listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (g_listen_fd < 0) {
+            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                            "rtdbd: socket failed: %s", strerror(errno));
+            return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+        }
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        size_t sock_len = strlen(g_cfg_socket);
+        if (sock_len >= sizeof(addr.sun_path)) sock_len = sizeof(addr.sun_path) - 1u;
+        memcpy(addr.sun_path, g_cfg_socket, sock_len);
+        addr.sun_path[sock_len] = '\0';
+        if (bind(g_listen_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 ||
+            listen(g_listen_fd, (int)g_max_clients) < 0) {
+            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                            "rtdbd: bind/listen %s failed: %s",
+                            g_cfg_socket, strerror(errno));
+            close(g_listen_fd);
+            g_listen_fd = -1;
+            return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+        }
+        g_uds_bound = true;
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                        "rtdbd listening on %s (instance=%s)",
+                        g_cfg_socket, g_cfg_instance);
     }
 
-    static struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
-
-    /* 50 个读客户端会同时建连；backlog=8 会在连接风暴下拒绝/丢弃部分
-     * 握手（SO_ACCEPTCONN 队列溢出），导致负载端误判为客户端故障。
-     * 与连接表容量对齐，避免 accept 队列成为并发上限。 */
-    if (bind(listen_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 ||
-        listen(listen_fd, (int)g_max_clients) < 0) {
-        perror("bind/listen");
-        close(listen_fd);
-        return RTDBD_EXIT_ERROR;
-    }
-
-    irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                    "rtdbd listening on %s (instance=%s)", sock_path, instance);
-
-    rtdbd_conn_t** conns = g_conns;
     if (!conn_pool_init(initial_clients, initial_subs)) {
-        fprintf(stderr, "rtdbd: failed to preallocate connections\n");
-        close(listen_fd);
-        unlink(sock_path);
-        indurtdb_h_close(g_h);
-        return RTDBD_EXIT_SHM;
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: failed to preallocate connections");
+        return runtime_start_fail(RTDBD_EMBED_ERR_SHM);
     }
-    /* ---- v3.12 M3.3 方案 A（§8.3-3 题 3）：VSOA adapter 接入生产主循环 ----
-     * 只在 ON 构建且显式给了 --vsoa-port/--vsoa-port-file 时启动；
-     * token 表未配置 → allow_unauthenticated 保持 false，写路径一律 DENIED，
-     * 本阶段只提供「双栈可达 + 单线程统一 poll」，不默认放行写。 */
+
 #ifdef INDURTDB_ENABLE_VSOA
-    if (g_vsoa_enabled) {
-        static rtdbd_vsoa_handler_t vh;
-        vh.handle = vsoa_main_handler;
-        vh.ctx    = NULL;
-        g_vsoa = rtdbd_vsoa_adapter_create(&vh);
-        if (!g_vsoa) {
-            fprintf(stderr, "rtdbd: failed to create VSOA adapter\n");
-            return RTDBD_EXIT_ERROR;
+    /* ---- VSOA admin / peer 前端（独立开关；OFF 构建裁掉） ---- */
+    if (want_vsoa) {
+        memset(&g_vsoa_handler, 0, sizeof(g_vsoa_handler));
+        g_vsoa_handler.handle = vsoa_main_handler;
+        g_vsoa_handler.ctx = NULL;
+        memset(&g_vsoa_cfg, 0, sizeof(g_vsoa_cfg));
+        g_vsoa_cfg.max_clients          = g_max_clients;
+        g_vsoa_cfg.initial_clients      = g_initial_clients;
+        g_vsoa_cfg.max_subs_per_conn    = RTDBD_SUB_MAX;
+        g_vsoa_cfg.initial_subs_per_conn = g_initial_sub_cap;
+        g_vsoa_cfg.max_batch            = RTDBD_BATCH_MAX;
+        g_vsoa_enabled = true;
+
+        /* peer 绑定地址与同步参数（先设置全局指针，供各前端/connector 使用） */
+        if (g_cfg_vsoa_bind[0]) g_vsoa_bind = g_cfg_vsoa_bind;
+        if (g_cfg_peer_token[0]) g_peer_token = g_cfg_peer_token;
+        if (g_cfg_peer_service[0]) g_peer_service = g_cfg_peer_service;
+        g_vsoa_port = cfg->vsoa_port;
+        g_vsoa_peer_port = cfg->vsoa_peer_port ? cfg->vsoa_peer_port : 18998u;
+        if (g_cfg_sync_node_id[0]) g_sync_node_id_global = g_cfg_sync_node_id;
+        if (g_cfg_pull_evidence_file[0]) g_pull_evidence_file = g_cfg_pull_evidence_file;
+        if (g_cfg_vsoa_token_file[0]) g_vsoa_token_file = g_cfg_vsoa_token_file;
+        if (g_cfg_vsoa_port_file[0]) g_vsoa_port_file = g_cfg_vsoa_port_file;
+        if (g_cfg_vsoa_peer_port_file[0]) g_vsoa_peer_port_file = g_cfg_vsoa_peer_port_file;
+        if (g_cfg_vsoa_peer_token_file[0]) g_vsoa_peer_token_file = g_cfg_vsoa_peer_token_file;
+
+        if (vsoa_admin) {
+            g_vsoa_admin_enabled = true;
+            g_vsoa = rtdbd_vsoa_adapter_create(&g_vsoa_handler);
+            if (!g_vsoa) {
+                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                                "rtdbd: failed to create VSOA adapter");
+                return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+            }
+            rtdbd_vsoa_adapter_set_cfg(g_vsoa, &g_vsoa_cfg);
+            rtdbd_vsoa_adapter_set_handle(g_vsoa, g_h);
+            rtdbd_vsoa_adapter_set_policy(g_vsoa, &g_policy);
+            rtdbd_vsoa_adapter_set_conf(g_vsoa, &g_conf);
+            hB_audit_sid_ring_init(&g_hb_sid_ring);
+            g_hb_ctx.audit = &g_audit;
+            g_hb_ctx.sid_ring = &g_hb_sid_ring;
+            rtdbd_vsoa_adapter_set_audit(g_vsoa, hB_audit_callback, &g_hb_ctx);
+            rtdbd_vsoa_adapter_set_readonly_sources(g_vsoa, &g_logbuf, g_max_points);
+            if (g_cfg_sync_node_id[0])
+                rtdbd_vsoa_adapter_set_sync_node_id(g_vsoa, g_cfg_sync_node_id);
+            if (g_cfg_vsoa_token_file[0]) {
+                int ntok = load_vsoa_token_file_ex(g_cfg_vsoa_token_file, g_vsoa,
+                                                   (int)RTDBD_ROLE_PLC);
+                int nadmin = load_vsoa_token_file_ex(g_cfg_vsoa_token_file, g_vsoa,
+                                                     (int)RTDBD_ROLE_SYNC_ADMIN);
+                if (ntok < 0 || nadmin < 0) {
+                    irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                                    "rtdbd: failed to load admin VSOA token file");
+                    return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+                }
+                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                                "VSOA admin loaded %d pre-shared tokens", ntok + nadmin);
+            }
+            uint16_t bound = 0;
+            if (!rtdbd_vsoa_adapter_start_bind(g_vsoa, g_vsoa_port, NULL, &bound)) {
+                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                                "rtdbd: failed to start admin VSOA server");
+                return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+            }
+            if (g_cfg_vsoa_port_file[0]) {
+                FILE* pf = fopen(g_cfg_vsoa_port_file, "w");
+                if (pf) {
+                    fprintf(pf, "%u\n", (unsigned)bound);
+                    fclose(pf);
+                    g_vsoa_port_file_written = true;
+                }
+            }
+            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                            "VSOA admin listening on 127.0.0.1:%u (dual-stack poll)",
+                            (unsigned)bound);
         }
-        static rtdbd_dispatch_cfg_t vcfg;
-        memset(&vcfg, 0, sizeof(vcfg));
-        vcfg.max_clients          = g_max_clients;
-        vcfg.initial_clients      = g_initial_clients;
-        vcfg.max_subs_per_conn    = RTDBD_SUB_MAX;   /* 保守按协议上限，避免误报容量 */
-        vcfg.initial_subs_per_conn = g_initial_sub_cap;
-        vcfg.max_batch            = RTDBD_BATCH_MAX;
-        rtdbd_vsoa_adapter_set_cfg(g_vsoa, &vcfg);
-        rtdbd_vsoa_adapter_set_handle(g_vsoa, g_h);
-        rtdbd_vsoa_adapter_set_policy(g_vsoa, &policy);
-        rtdbd_vsoa_adapter_set_conf(g_vsoa, &conf);
-        /* h-B：生产审计回调注入（t-B 可追溯，service_id 走纯内存 sid 环）。
-         * prod_ctx 指向 main 栈上的 &audit（main 全程不返回）与文件域 sid 环。 */
-        {
-            static hB_audit_sid_ring_t hb_sid_ring;
-            static hB_audit_ctx_t hb_ctx;
-            hB_audit_sid_ring_init(&hb_sid_ring);
-            hb_ctx.audit = &audit;
-            hb_ctx.sid_ring = &hb_sid_ring;
-            rtdbd_vsoa_adapter_set_audit(g_vsoa, hB_audit_callback, &hb_ctx);
-        }
-        /* h-C 前置：注入 4 只读 URL 所需 logbuf / max_points（未注入回 NOT_IMPLEMENTED）。 */
-        rtdbd_vsoa_adapter_set_readonly_sources(g_vsoa, &g_logbuf, g_max_points);
-        /* S2：注入本机同步 node_id（未给时 hello 回退 service_id）。 */
-        if (sync_node_id) rtdbd_vsoa_adapter_set_sync_node_id(g_vsoa, sync_node_id);
-        /* S2b：从 --peers-file 建 peer connector（建连 + fd 合并；hello RPC 后续切片）。 */
-        if (peers_file_path) {
-            static char peers_text[8192];
-            FILE* pf = fopen(peers_file_path, "r");
+
+        /* S2b connector：peers-file + 任一 VSOA 前端启用时建立 */
+        if (g_cfg_peers_file[0] && (vsoa_admin || vsoa_peer)) {
+            FILE* pf = fopen(g_cfg_peers_file, "r");
             if (pf) {
-                size_t got = fread(peers_text, 1u, sizeof(peers_text) - 1u, pf);
-                peers_text[got] = '\0';
+                size_t got = fread(g_peers_text, 1u, sizeof(g_peers_text) - 1u, pf);
+                g_peers_text[got] = '\0';
                 fclose(pf);
                 rtdbd_connector_peer_t peers[8] = {};
-                uint32_t np = rtdbd_connector_parse_peers(peers_text, got, peers, 8u, g_vsoa_bind);
-                fprintf(stderr, "rtdbd connector: parsed %u peers from %s\n", (unsigned)np, peers_file_path);
+                uint32_t np = rtdbd_connector_parse_peers(g_peers_text, got, peers, 8u,
+                                                          g_vsoa_bind);
+                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                                "rtdbd connector: parsed %u peers from %s",
+                                (unsigned)np, g_cfg_peers_file);
                 if (np > 0u) {
                     g_connector = rtdbd_connector_create(peers, np,
                                                          g_peer_token, g_peer_service);
-                    fprintf(stderr, "rtdbd connector: create %s\n", g_connector ? "OK" : "FAIL");
                     if (g_connector) rtdbd_connector_set_pull_apply(rtdbd_pull_apply_cb, NULL);
-                    rtdbd_sync_stats_set_connector_n(g_connector ? rtdbd_connector_n(g_connector) : 0u,
-                                                         g_connector ? rtdbd_connector_connected_n(g_connector) : 0u);
+                    rtdbd_sync_stats_set_connector_n(
+                        g_connector ? rtdbd_connector_n(g_connector) : 0u,
+                        g_connector ? rtdbd_connector_connected_n(g_connector) : 0u);
                 }
             }
         }
-        /* S2c：admin server 恒 loopback、只装 PLC/sync_admin token；
-         * peer server 绑 --vsoa-bind 管理 IP、只装 sync_peer token。 */
-        if (g_vsoa_token_file) {
-            int ntok = load_vsoa_token_file_ex(g_vsoa_token_file, g_vsoa, (int)RTDBD_ROLE_PLC);
-            int nadmin = load_vsoa_token_file_ex(g_vsoa_token_file, g_vsoa,
-                                                 (int)RTDBD_ROLE_SYNC_ADMIN);
-            if (ntok < 0 || nadmin < 0) {
-                fprintf(stderr, "rtdbd: failed to load admin VSOA token file\n");
-                return RTDBD_EXIT_ERROR;
-            }
-            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                            "VSOA admin loaded %d pre-shared tokens", ntok + nadmin);
-        }
-        uint16_t bound = 0;
-        if (!rtdbd_vsoa_adapter_start_bind(g_vsoa, g_vsoa_port, NULL, &bound)) {
-            fprintf(stderr, "rtdbd: failed to start admin VSOA server\n");
-            return RTDBD_EXIT_ERROR;
-        }
-        if (g_vsoa_port_file) {
-            FILE* pf = fopen(g_vsoa_port_file, "w");
-            if (pf) { fprintf(pf, "%u\n", (unsigned)bound); fclose(pf); }
-        }
-        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
-                        "VSOA admin listening on 127.0.0.1:%u (dual-stack poll)", (unsigned)bound);
 
-        if (g_vsoa_enabled) {
-            g_vsoa_peer = rtdbd_vsoa_adapter_create_ex(&vh, RTDBD_VSOA_MODE_SYNC_ONLY);
-            if (!g_vsoa_peer) { fprintf(stderr, "rtdbd: failed to create peer VSOA adapter\n");
-                                return RTDBD_EXIT_ERROR; }
-            rtdbd_vsoa_adapter_set_cfg(g_vsoa_peer, &vcfg);
+        if (vsoa_peer) {
+            g_vsoa_peer_enabled = true;
+            g_vsoa_peer = rtdbd_vsoa_adapter_create_ex(&g_vsoa_handler,
+                                                       RTDBD_VSOA_MODE_SYNC_ONLY);
+            if (!g_vsoa_peer) {
+                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                                "rtdbd: failed to create peer VSOA adapter");
+                return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+            }
+            rtdbd_vsoa_adapter_set_cfg(g_vsoa_peer, &g_vsoa_cfg);
             rtdbd_vsoa_adapter_set_handle(g_vsoa_peer, g_h);
-            rtdbd_vsoa_adapter_set_policy(g_vsoa_peer, &policy);
-            rtdbd_vsoa_adapter_set_conf(g_vsoa_peer, &conf);
+            rtdbd_vsoa_adapter_set_policy(g_vsoa_peer, &g_policy);
+            rtdbd_vsoa_adapter_set_conf(g_vsoa_peer, &g_conf);
             rtdbd_vsoa_adapter_set_readonly_sources(g_vsoa_peer, &g_logbuf, g_max_points);
-            if (sync_node_id) rtdbd_vsoa_adapter_set_sync_node_id(g_vsoa_peer, sync_node_id);
-            const char* ptf = g_vsoa_peer_token_file ? g_vsoa_peer_token_file : g_vsoa_token_file;
-            if (ptf) {
-                int npeer = load_vsoa_token_file_ex(ptf, g_vsoa_peer, (int)RTDBD_ROLE_SYNC_PEER);
-                if (npeer < 0) { fprintf(stderr, "rtdbd: failed to load peer VSOA token file\n");
-                                 return RTDBD_EXIT_ERROR; }
+            if (g_cfg_sync_node_id[0])
+                rtdbd_vsoa_adapter_set_sync_node_id(g_vsoa_peer, g_cfg_sync_node_id);
+            const char* ptf = g_cfg_vsoa_peer_token_file[0] ? g_cfg_vsoa_peer_token_file
+                                                           : g_cfg_vsoa_token_file;
+            if (ptf[0]) {
+                int npeer = load_vsoa_token_file_ex(ptf, g_vsoa_peer,
+                                                    (int)RTDBD_ROLE_SYNC_PEER);
+                if (npeer < 0) {
+                    irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                                    "rtdbd: failed to load peer VSOA token file");
+                    return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+                }
                 irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
                                 "VSOA peer loaded %d pre-shared tokens", npeer);
             }
             uint16_t pbound = 0;
             if (!rtdbd_vsoa_adapter_start_bind(g_vsoa_peer, g_vsoa_peer_port,
                                                g_vsoa_bind, &pbound)) {
-                fprintf(stderr, "rtdbd: failed to start peer VSOA server\n");
-                return RTDBD_EXIT_ERROR;
+                irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                                "rtdbd: failed to start peer VSOA server");
+                return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
             }
-            if (g_vsoa_peer_port_file) {
-                FILE* pf = fopen(g_vsoa_peer_port_file, "w");
-                if (pf) { fprintf(pf, "%u\n", (unsigned)pbound); fclose(pf); }
+            if (g_cfg_vsoa_peer_port_file[0]) {
+                FILE* pf = fopen(g_cfg_vsoa_peer_port_file, "w");
+                if (pf) {
+                    fprintf(pf, "%u\n", (unsigned)pbound);
+                    fclose(pf);
+                    g_vsoa_peer_port_file_written = true;
+                }
             }
             irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
                             "VSOA peer listening on %s:%u (sync_peer only)",
@@ -2982,289 +3010,298 @@ int main(int argc, char** argv)
     }
 #endif
 
-    /* §8.3-3 题 3：pollfd 定长数组改为**动态构造**，容量容纳 UDS + VSOA fd_set
-     * 展开后的全部 fd；OFF 构建容量与旧版完全一致。 */
-#ifdef INDURTDB_ENABLE_VSOA
-    const int fds_cap = (int)RTDBD_MAX_CLIENTS + 1 + FD_SETSIZE;
-#else
-    const int fds_cap = (int)RTDBD_MAX_CLIENTS + 1;
-#endif
-    struct pollfd* fds = (struct pollfd*)calloc((size_t)fds_cap, sizeof(*fds));
-    if (!fds) {
-        fprintf(stderr, "rtdbd: failed to allocate pollfd array\n");
-        return RTDBD_EXIT_ERROR;
+    if (!g_uds_enabled) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_INFO,
+                        "rtdbd runtime started (instance=%s, uds=disabled)",
+                        g_cfg_instance);
     }
 
-    while (!g_stop) {
-        /* v3.11：每轮推进快照流（最多 64 帧/连接），填满 POLLOUT 后由 poll 发送。
-         * 单次全量入队会把实时通知挤出队列；分轮推进保留 256 槽实时预算。 */
-        for (int i = 0; i < g_conn_high; ++i) {
-            rtdbd_conn_t* c = conns[i];
-            if (c && c->fd >= 0) conn_snapshot_pump(c, g_h);
-        }
-
-        /* fds 已在循环外一次性动态构造（§8.3-3）；本轮只填有效项。 */
-        fds[0].fd = listen_fd;
-        fds[0].events = POLLIN;
-        int nfds = 1;
-
-        for (int i = 0; i < g_conn_high; ++i) {
-            rtdbd_conn_t* c = conns[i];
-            if (c && c->fd >= 0) {
-                fds[nfds].fd = c->fd;
-                /* B2 背压：有待发通知时监听 POLLOUT；队首帧部分上线期间
-                 * 不再监听 POLLIN，避免读请求后直发响应插进未完成的帧流。 */
-                short ev = 0;
-                if (c->outq_count > 0) ev |= POLLOUT;
-                if (c->outq_sent == 0) ev |= POLLIN;
-                fds[nfds].events = ev;
-                nfds++;
-            }
-        }
-
-        int uds_nfds = nfds;   /* UDS 段：[0, uds_nfds)；VSOA 段：[uds_nfds, nfds) */
+    /* ---- pollfd 数组（容量容纳 UDS + VSOA fd_set 展开） ---- */
 #ifdef INDURTDB_ENABLE_VSOA
-        fd_set conn_rfds; /* S2c：三组独立——connector client / admin server / peer server */
-        FD_ZERO(&conn_rfds);
-        fd_set peer_rfds;
-        FD_ZERO(&peer_rfds);
-        fd_set admin_rfds;
-        FD_ZERO(&admin_rfds);
-        if (g_vsoa) (void)rtdbd_vsoa_adapter_fds(g_vsoa, &admin_rfds);
-        if (g_vsoa_peer) (void)rtdbd_vsoa_adapter_fds(g_vsoa_peer, &peer_rfds);
-        if (g_connector) (void)rtdbd_connector_fds(g_connector, &conn_rfds);
-        for (int fd = 0; fd < FD_SETSIZE && nfds < fds_cap; ++fd) {
-            if (!FD_ISSET(fd, &admin_rfds) && !FD_ISSET(fd, &peer_rfds) &&
-                !FD_ISSET(fd, &conn_rfds)) continue;
-            fds[nfds].fd = fd; fds[nfds].events = POLLIN; fds[nfds].revents = 0;
-            ++nfds;
-        }
+    g_fds_cap = (int)RTDBD_MAX_CLIENTS + 1 + FD_SETSIZE;
+#else
+    g_fds_cap = (int)RTDBD_MAX_CLIENTS + 1;
 #endif
-        int poll_ms = 500;
+    g_fds = (struct pollfd*)calloc((size_t)g_fds_cap, sizeof(*g_fds));
+    if (!g_fds) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_ERROR,
+                        "rtdbd: failed to allocate pollfd array");
+        return runtime_start_fail(RTDBD_EMBED_ERR_GENERAL);
+    }
+
+    g_rt_obj.started = true;
+    g_rt_obj.stopped = false;
+    g_active_rt = &g_rt_obj;
+    *out = &g_rt_obj;
+    return RTDBD_EMBED_OK;
+}
+
+int rtdbd_embed_poll(rtdbd_runtime_t* rt, int timeout_ms)
+{
+    if (!rt || rt != g_active_rt || !rt->started || rt->stopped) {
+        return RTDBD_EMBED_ERR_ARG;
+    }
+    if (!g_fds) return RTDBD_EMBED_ERR_STATE;
+
+    /* v3.11：每轮推进快照流（最多 64 帧/连接） */
+    for (int i = 0; i < g_conn_high; ++i) {
+        rtdbd_conn_t* c = g_conns[i];
+        if (c && c->fd >= 0) conn_snapshot_pump(c, g_h);
+    }
+
+    g_fds[0].fd = (g_uds_enabled && g_listen_fd >= 0) ? g_listen_fd : -1;
+    g_fds[0].events = POLLIN;
+    g_fds[0].revents = 0;
+    int nfds = 1;
+
+    for (int i = 0; i < g_conn_high; ++i) {
+        rtdbd_conn_t* c = g_conns[i];
+        if (c && c->fd >= 0) {
+            g_fds[nfds].fd = c->fd;
+            short ev = 0;
+            if (c->outq_count > 0) ev |= POLLOUT;
+            if (c->outq_sent == 0) ev |= POLLIN;
+            g_fds[nfds].events = ev;
+            g_fds[nfds].revents = 0;
+            nfds++;
+        }
+    }
+
+    int uds_nfds = nfds;
+#ifdef INDURTDB_ENABLE_VSOA
+    fd_set conn_rfds, peer_rfds, admin_rfds;
+    FD_ZERO(&conn_rfds);
+    FD_ZERO(&peer_rfds);
+    FD_ZERO(&admin_rfds);
+    if (g_vsoa) (void)rtdbd_vsoa_adapter_fds(g_vsoa, &admin_rfds);
+    if (g_vsoa_peer) (void)rtdbd_vsoa_adapter_fds(g_vsoa_peer, &peer_rfds);
+    if (g_connector) (void)rtdbd_connector_fds(g_connector, &conn_rfds);
+    for (int fd = 0; fd < FD_SETSIZE && nfds < g_fds_cap; ++fd) {
+        if (!FD_ISSET(fd, &admin_rfds) && !FD_ISSET(fd, &peer_rfds) &&
+            !FD_ISSET(fd, &conn_rfds)) continue;
+        g_fds[nfds].fd = fd;
+        g_fds[nfds].events = POLLIN;
+        g_fds[nfds].revents = 0;
+        ++nfds;
+    }
+#endif
+
+    int poll_ms;
+    if (timeout_ms < 0) {
+        poll_ms = 500;
 #ifdef INDURTDB_ENABLE_VSOA
         if (g_connector && rtdbd_connector_pull_in_flight(g_connector)) poll_ms = 5;
 #endif
-        int ready = poll(fds, (nfds_t)nfds, poll_ms);
-        if (ready < 0) {
-            if (errno == EINTR) continue;
-            break;
+    } else {
+        poll_ms = timeout_ms;
+    }
+    int ready = poll(g_fds, (nfds_t)nfds, poll_ms);
+    if (ready < 0) {
+        if (errno == EINTR) return RTDBD_EMBED_OK;
+        return RTDBD_EMBED_ERR_IO;
+    }
+
+    scan_timeouts(g_conns, g_conn_high, g_timeout_ns);
+
+    if (g_uds_enabled && g_listen_fd >= 0 && (g_fds[0].revents & POLLIN)) {
+        int cfd = accept(g_listen_fd, NULL, NULL);
+        if (cfd >= 0) {
+            int placed = 0;
+            uint32_t peer_pid = 0, peer_uid = 0;
+            if (peer_cred(cfd, &peer_pid, &peer_uid) != 0) {
+                close(cfd);
+                cfd = -1;
+            }
+            for (int i = 0; cfd >= 0 && i < (int)g_max_clients; ++i) {
+                rtdbd_conn_t* c = g_conns[i];
+                if (!c || c->fd < 0) {
+                    c = conn_slot_acquire(i);
+                    if (!c) continue;
+                    c->fd = cfd;
+                    c->session.cred.pid = peer_pid;
+                    c->session.cred.uid = peer_uid;
+                    c->session.cred.cred_ok = true;
+                    uds_snapshot_restore((uint32_t)i, c);
+                    if (i + 1 > g_conn_high) g_conn_high = i + 1;
+                    placed = 1;
+                    break;
+                }
+            }
+            if (!placed && cfd >= 0) close(cfd);
         }
+    }
 
-        /* v3.10 T5：每轮检查 1 Hz 节拍；poll 超时（500ms）也会触发。 */
-        scan_timeouts(conns, g_conn_high, timeout_ns);
-
-        /* SIGUSR1：dump 运行统计到 g_stats_file（含连接摘要）。
-         * 在主循环内执行（非信号上下文），自检后落盘。 */
-        if (g_dump_stats) {
-            g_dump_stats = 0;
-            if (rtdbd_self_check() != RTDBD_HEALTH_UNHEALTHY &&
-                conn_table_check(conns, (int)g_max_clients) != 0) {
-                g_stats.health = RTDBD_HEALTH_UNHEALTHY;
-            }
-            FILE* fp = fopen(g_stats_file, "w");
-            if (fp) {
-                uint32_t nc = 0;
-                for (int i = 0; i < (int)g_max_clients; ++i) {
-                    rtdbd_conn_t* c = conns[i];
-                    if (c && c->fd >= 0) nc++;
-                }
-                fprintf(fp, "n_conns          = %u\n", nc);
-                rtdbd_stats_dump(fp);
-                fclose(fp);
-            }
+    for (int i = 1; i < uds_nfds; ++i) {
+        rtdbd_conn_t* conn = NULL;
+        int conn_idx = -1;
+        for (int k = 0; k < g_conn_high; ++k) {
+            rtdbd_conn_t* c = g_conns[k];
+            if (c && c->fd == g_fds[i].fd) { conn = c; conn_idx = k; break; }
         }
+        if (!conn) continue;
 
-        if (fds[0].revents & POLLIN) {
-            int cfd = accept(listen_fd, NULL, NULL);
-            if (cfd >= 0) {
-                int placed = 0;
-                uint32_t peer_pid = 0, peer_uid = 0;
-                if (peer_cred(cfd, &peer_pid, &peer_uid) != 0) {
-                    close(cfd);
-                    cfd = -1;
-                }
-                for (int i = 0; cfd >= 0 && i < (int)g_max_clients; ++i) {
-                    rtdbd_conn_t* c = conns[i];
-                    if (!c || c->fd < 0) {
-                        c = conn_slot_acquire(i);
-                        if (!c) continue;
-                        c->fd = cfd;
-                        c->session.cred.pid = peer_pid;
-                        c->session.cred.uid = peer_uid;
-                        c->session.cred.cred_ok = true;
-                        uds_snapshot_restore((uint32_t)i, c); /* h-A：同 slot 恢复订阅 */
-                        if (i + 1 > g_conn_high) g_conn_high = i + 1;
-                        placed = 1;
-                        break;
-                    }
-                }
-                if (!placed && cfd >= 0) close(cfd);
-            }
-        }
-
-        for (int i = 1; i < uds_nfds; ++i) {
-            rtdbd_conn_t* conn = NULL;
-            int conn_idx = -1;
-            for (int k = 0; k < g_conn_high; ++k) {
-                rtdbd_conn_t* c = conns[k];
-                if (c && c->fd == fds[i].fd) { conn = c; conn_idx = k; break; }
-            }
-            if (!conn) continue;
-
-            /* B2：先 flush 出站队列（仅 POLLOUT 就绪时），再处理请求。
-             * flush 失败（对端已关闭）→ 关闭该连接。 */
-            if ((fds[i].revents & POLLOUT) && conn->outq_count > 0) {
-                if (outq_flush(conn) != 0) {
-                    uds_snapshot_save((uint32_t)conn_idx, conn); /* h-A：断链保存快照 */
-                    close(fds[i].fd);
-                    conn_init(conn);
-                    conn_note_closed(conn_idx);
-                    continue;
-                }
-            }
-
-            if (conn->outq_sent != 0) continue;
-            if (!(fds[i].revents & POLLIN)) continue;
-
-            rtdbd_ctx_t cx;
-            cx.h          = g_h;
-            cx.policy     = &policy;
-            cx.audit      = &audit;
-            cx.conn       = conn;
-            cx.conns      = conns;
-            cx.nconns     = g_conn_high;
-            cx.conf       = &conf;
-            cx.max_subs   = max_subs;
-            cx.initial_subs = initial_subs;
-            cx.max_batch  = max_batch;
-            cx.timeout_ns = timeout_ns;
-            cx.req        = NULL;
-            memset(&cx.resp, 0, sizeof(cx.resp));
-
-            if (handle_request(fds[i].fd, &cx) != 0) {
-                uds_snapshot_save((uint32_t)conn_idx, conn); /* h-A：断链保存快照 */
-                close(fds[i].fd);
-                conn_discard_outq(conn);   /* 队列内容计入 notify_drop，不静默丢 */
+        if ((g_fds[i].revents & POLLOUT) && conn->outq_count > 0) {
+            if (outq_flush(conn) != 0) {
+                uds_snapshot_save((uint32_t)conn_idx, conn);
+                close(g_fds[i].fd);
                 conn_init(conn);
                 conn_note_closed(conn_idx);
+                continue;
             }
         }
-        /* §8.3-3：循环尾统一执行延迟动作（每轮 32 个预算，照 conn_snapshot_pump 分轮先例）。
-         * 放在这里而非 handle_request 回调内：SDK 规定回调里不得 reconnect/close。 */
-#ifdef INDURTDB_ENABLE_VSOA
-        /* 单线程统一 poll：把本轮**就绪**的 VSOA fd 重组 fd_set，串行驱动
-         * vsoa_server_input_fds()。回调内不得 reconnect/close（改走延迟队列，
-         * 由紧随其后的 drain_deferred_actions() 在循环尾统一执行）。 */
-        if (g_vsoa) {
-            fd_set admin_ready, peer_ready, conn_ready;
-            FD_ZERO(&admin_ready); FD_ZERO(&peer_ready); FD_ZERO(&conn_ready);
-            for (int i = uds_nfds; i < nfds; ++i) {
-                if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-                int fd = fds[i].fd;
-                /* S2c：按 owner 三分流，禁止合并 ready set 传多者 */
-                if (FD_ISSET(fd, &conn_rfds)) FD_SET(fd, &conn_ready);
-                else if (FD_ISSET(fd, &peer_rfds)) FD_SET(fd, &peer_ready);
-                else if (FD_ISSET(fd, &admin_rfds)) FD_SET(fd, &admin_ready);
-            }
-            if (g_vsoa) rtdbd_vsoa_adapter_input(g_vsoa, &admin_ready);
-            if (g_vsoa_peer) rtdbd_vsoa_adapter_input(g_vsoa_peer, &peer_ready);
-            if (g_connector) rtdbd_connector_input(g_connector, &conn_ready);
-        }
-#endif
-        drain_deferred_actions();
-#ifdef INDURTDB_ENABLE_VSOA
-        /* S2：WAIT 延迟表 pump——回调内只登记、此处非阻塞回写（终验 P0-1）。 */
-        if (g_vsoa) rtdbd_vsoa_adapter_wait_pump(g_vsoa);
-        if (g_vsoa_peer) rtdbd_vsoa_adapter_wait_pump(g_vsoa_peer); /* S2c：双 adapter 均 pump */
-        rtdbd_connector_retry_once(g_connector, 2000000000ULL); /* 2s retry failed peers */
-        rtdbd_connector_refresh_once(g_connector, 5000000000ULL); /* 5s refresh epoch/digest */
-        /* issue #38：页进度看门狗——页响应丢失时丢弃本次拉取，下一轮从 page 0 重试。 */
-        if (g_connector &&
-            rtdbd_connector_pull_watchdog(g_connector, RTDBD_PULL_STALL_TIMEOUT_NS)) {
-            irt_logbuf_emit(&g_logbuf, RTDBD_LOG_WARN,
-                            "P10/P11 pull stalled (no page progress), retry from page 0");
-        }
-        rtdbd_sync_stats_set_connector_n(g_connector ? rtdbd_connector_n(g_connector) : 0u,
-                                         g_connector ? rtdbd_connector_connected_n(g_connector) : 0u);
-        rtdbd_p10p11_sync_tick(); /* P10/P11：选源 + 拉全量文件证据（非阻塞） */
-        if (g_epoch_file) {
-            char js[256] = {0};
-            const uint64_t now = (uint64_t)time(NULL) * 1000000000ull;
-            if (rtdbd_epoch_file_format(js, sizeof(js), instance, rtdbd_epoch_current(),
-                                        sync_node_id ? sync_node_id : "", now)) {
-                FILE* ef = fopen(g_epoch_file, "w");
-                if (ef) { fputs(js, ef); fclose(ef); }
-            }
-        }
-#endif
-    }
 
-#ifdef INDURTDB_ENABLE_VSOA
-#ifdef INDURTDB_ENABLE_VSOA
-    if (g_connector) { rtdbd_connector_destroy(g_connector); g_connector = NULL; }
-#endif
-    if (g_vsoa_peer) { rtdbd_vsoa_adapter_destroy(g_vsoa_peer); g_vsoa_peer = NULL; }
-    if (g_vsoa) { rtdbd_vsoa_adapter_destroy(g_vsoa); g_vsoa = NULL; }
-    if (g_vsoa_port_file) unlink(g_vsoa_port_file);
-    if (g_vsoa_peer_port_file) unlink(g_vsoa_peer_port_file);
-#endif
-    free(fds);
+        if (conn->outq_sent != 0) continue;
+        if (!(g_fds[i].revents & POLLIN)) continue;
 
-    /* ---- B2 优雅退出：限时 best-effort 排空所有出站队列 ----
-     * 停收新连接（listen 已不再 poll）→ 把待发通知尽量送完再关 fd。
-     * 受 RTDBD_SHUTDOWN_DELAY_SEC 限时：超时则放弃剩余（不阻塞强退）。 */
-    {
-        int64_t deadline_ms = (int64_t)RTDBD_SHUTDOWN_DELAY_SEC * 1000;
-        while (deadline_ms > 0) {
-            struct pollfd pfd[RTDBD_MAX_CLIENTS];
-            int np = 0;
-            for (int i = 0; i < (int)g_max_clients; ++i) {
-                rtdbd_conn_t* c = conns[i];
-                if (c && c->fd >= 0 && c->outq_count > 0) {
-                    pfd[np].fd = c->fd;
-                    pfd[np].events = POLLOUT;
-                    pfd[np].revents = 0;
-                    np++;
-                }
-            }
-            if (np == 0) break;   /* 全部排空 */
+        rtdbd_ctx_t cx;
+        cx.h          = g_h;
+        cx.policy     = &g_policy;
+        cx.audit      = &g_audit;
+        cx.conn       = conn;
+        cx.conns      = g_conns;
+        cx.nconns     = g_conn_high;
+        cx.conf       = &g_conf;
+        cx.max_subs   = g_max_subs;
+        cx.initial_subs = g_initial_subs;
+        cx.max_batch  = g_max_batch;
+        cx.timeout_ns = g_timeout_ns;
+        cx.req        = NULL;
+        memset(&cx.resp, 0, sizeof(cx.resp));
 
-            int slice = (deadline_ms < 100) ? (int)deadline_ms : 100;
-            int pr = poll(pfd, (nfds_t)np, slice);
-            if (pr < 0) {
-                if (errno == EINTR) { deadline_ms -= slice; continue; }
-                break;
-            }
-            deadline_ms -= slice;
-            if (pr == 0) continue;   /* 本轮无就绪，继续等（受 deadline 约束） */
-
-            for (int i = 0; i < np; ++i) {
-                if (!(pfd[i].revents & POLLOUT)) continue;
-                for (int k = 0; k < (int)g_max_clients; ++k) {
-                    rtdbd_conn_t* c = conns[k];
-                    if (c && c->fd == pfd[i].fd && c->outq_count > 0) {
-                        (void)outq_flush(c);   /* 失败已计 notify_send_fail */
-                        break;
-                    }
-                }
-            }
+        if (handle_request(g_fds[i].fd, &cx) != 0) {
+            uds_snapshot_save((uint32_t)conn_idx, conn);
+            close(g_fds[i].fd);
+            conn_discard_outq(conn);
+            conn_init(conn);
+            conn_note_closed(conn_idx);
         }
     }
 
-    /* 排空超时仍未发完的：统一计入 notify_drop，不静默丢弃 */
+#ifdef INDURTDB_ENABLE_VSOA
+    if (g_vsoa || g_vsoa_peer || g_connector) {
+        fd_set admin_ready, peer_ready, conn_ready;
+        FD_ZERO(&admin_ready); FD_ZERO(&peer_ready); FD_ZERO(&conn_ready);
+        for (int i = uds_nfds; i < nfds; ++i) {
+            if (!(g_fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            int fd = g_fds[i].fd;
+            if (FD_ISSET(fd, &conn_rfds)) FD_SET(fd, &conn_ready);
+            else if (FD_ISSET(fd, &peer_rfds)) FD_SET(fd, &peer_ready);
+            else if (FD_ISSET(fd, &admin_rfds)) FD_SET(fd, &admin_ready);
+        }
+        if (g_vsoa) rtdbd_vsoa_adapter_input(g_vsoa, &admin_ready);
+        if (g_vsoa_peer) rtdbd_vsoa_adapter_input(g_vsoa_peer, &peer_ready);
+        if (g_connector) rtdbd_connector_input(g_connector, &conn_ready);
+    }
+#endif
+    drain_deferred_actions();
+#ifdef INDURTDB_ENABLE_VSOA
+    if (g_vsoa) rtdbd_vsoa_adapter_wait_pump(g_vsoa);
+    if (g_vsoa_peer) rtdbd_vsoa_adapter_wait_pump(g_vsoa_peer);
+    rtdbd_connector_retry_once(g_connector, 2000000000ULL);
+    rtdbd_connector_refresh_once(g_connector, 5000000000ULL);
+    if (g_connector &&
+        rtdbd_connector_pull_watchdog(g_connector, RTDBD_PULL_STALL_TIMEOUT_NS)) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_WARN,
+                        "P10/P11 pull stalled (no page progress), retry from page 0");
+    }
+    rtdbd_sync_stats_set_connector_n(g_connector ? rtdbd_connector_n(g_connector) : 0u,
+                                     g_connector ? rtdbd_connector_connected_n(g_connector) : 0u);
+    rtdbd_p10p11_sync_tick();
+    if (g_epoch_file) {
+        char js[256] = {0};
+        const uint64_t now = (uint64_t)time(NULL) * 1000000000ull;
+        if (rtdbd_epoch_file_format(js, sizeof(js), g_cfg_instance,
+                                    rtdbd_epoch_current(),
+                                    g_cfg_sync_node_id[0] ? g_cfg_sync_node_id : "",
+                                    now)) {
+            FILE* ef = fopen(g_epoch_file, "w");
+            if (ef) { fputs(js, ef); fclose(ef); }
+        }
+    }
+#endif
+    return RTDBD_EMBED_OK;
+}
+
+int rtdbd_embed_health(const rtdbd_runtime_t* rt, rtdbd_health_t* out)
+{
+    if (!rt || rt != g_active_rt || !rt->started || rt->stopped) {
+        return RTDBD_EMBED_ERR_ARG;
+    }
+    int health = rtdbd_self_check_core(g_h);
+    bool conn_table_ok = (conn_table_check(g_conns, (int)g_max_clients) == 0);
+    if (!conn_table_ok && health != RTDBD_HEALTH_UNHEALTHY) {
+        g_stats.health = RTDBD_HEALTH_UNHEALTHY;
+    }
+    if (out) {
+        rtdbd_health_counts_t counts;
+        memset(&counts, 0, sizeof(counts));
+        counts.n_writes         = g_stats.n_writes;
+        counts.n_notifies       = g_stats.n_notifies;
+        counts.decode_fail      = g_stats.decode_fail;
+        counts.write_rejected   = g_stats.write_rejected;
+        counts.write_error      = g_stats.write_error;
+        counts.notify_drop      = g_stats.notify_drop;
+        counts.notify_send_fail = g_stats.notify_send_fail;
+        counts.uptime_ns        = g_stats.uptime_ns;
+        uint32_t nc = 0;
+        for (int i = 0; i < g_conn_high; ++i) {
+            rtdbd_conn_t* c = g_conns[i];
+            if (c && c->fd >= 0) nc++;
+        }
+        rtdbd_dispatch_health_fill(health, &counts, nc, conn_table_ok, out);
+    }
+    return RTDBD_EMBED_OK;
+}
+
+int rtdbd_embed_dump_stats(rtdbd_runtime_t* rt, const char* path)
+{
+    if (!rt || rt != g_active_rt || !rt->started || rt->stopped) {
+        return RTDBD_EMBED_ERR_ARG;
+    }
+    const char* out_path = (path && path[0]) ? path : g_stats_file;
+    if (!out_path || !out_path[0]) return RTDBD_EMBED_ERR_ARG;
+    if (rtdbd_self_check() != RTDBD_HEALTH_UNHEALTHY &&
+        conn_table_check(g_conns, (int)g_max_clients) != 0) {
+        g_stats.health = RTDBD_HEALTH_UNHEALTHY;
+    }
+    FILE* fp = fopen(out_path, "w");
+    if (!fp) return RTDBD_EMBED_ERR_IO;
+    uint32_t nc = 0;
     for (int i = 0; i < (int)g_max_clients; ++i) {
-        rtdbd_conn_t* c = conns[i];
-        if (c) conn_discard_outq(c);
+        rtdbd_conn_t* c = g_conns[i];
+        if (c && c->fd >= 0) nc++;
     }
+    fprintf(fp, "n_conns          = %u\n", nc);
+    rtdbd_stats_dump(fp);
+    fclose(fp);
+    return RTDBD_EMBED_OK;
+}
 
-    for (int i = 0; i < (int)g_max_clients; ++i) {
-        rtdbd_conn_t* c = conns[i];
-        if (c && c->fd >= 0) close(c->fd);
+int rtdbd_embed_stop(rtdbd_runtime_t* rt, bool keep_shm)
+{
+    if (!rt) return RTDBD_EMBED_ERR_ARG;
+    if (rt->stopped) return RTDBD_EMBED_OK; /* 幂等 */
+    if (rt != g_active_rt || !rt->started) return RTDBD_EMBED_ERR_STATE;
+    runtime_teardown(keep_shm, true);
+    rt->started = false;
+    rt->stopped = true;
+    if (g_active_rt == rt) g_active_rt = NULL;
+    return RTDBD_EMBED_OK;
+}
+
+void rtdbd_embed_destroy(rtdbd_runtime_t* rt)
+{
+    if (!rt) return;
+    if (rt == g_active_rt && rt->started && !rt->stopped) {
+        (void)rtdbd_embed_stop(rt, false);
     }
-    conn_pool_free();
-    close(listen_fd);
-    unlink(sock_path);
-
-    indurtdb_h_close(g_h);
-    return RTDBD_EXIT_OK;
+    if (rt == &g_rt_obj) {
+        rt->started = false;
+        rt->stopped = false;
+        rt->log_fn = NULL;
+        rt->log_ctx = NULL;
+        rt->change_fn = NULL;
+        rt->change_ctx = NULL;
+    }
+    if (g_active_rt == rt) g_active_rt = NULL;
 }

@@ -6,7 +6,54 @@ All notable changes to InduRTDB.
 
 ## [Unreleased] — 全量快照 >10 万点 / 拉取 epoch 钉住 / 点级 LWW / 大表拉取停滞（issue #35 / #36 / #34 / #38）
 
+### Added
+- **rtdbd 可嵌入运行时（issue #42，两种形态并存）**：拆出静态库目标 `rtdbd_embed`
+  （别名 `InduRTDB::rtdbd_embed`，安装并纳入 `InduRTDBTargets` 导出）与公共头
+  `<rtdbd/rtdbd_embed.h>`；`rtdbd` 可执行退化为薄 CLI（参数解析/supervisor/信号/退出码映射），
+  行为与协议零回归。嵌入 API：`rtdbd_embed_cfg_init/start/poll/stop(keep_shm)/destroy/health/
+  dump_stats/strerror`，结构化返回码对齐退出码语义（配置 2/SHM 3/自检 4），单进程单 runtime、
+  单线程串行零锁、不安装进程信号（发送用 `MSG_NOSIGNAL`）。
+- **语义与回调**：`normalize_source_ts_ns`（CLI `--normalize-source-ts`）将写入口
+  `source_ts_ns==0` 归一化为墙钟；`change_fn` 在 dispatch 写成功与快照 apply 成功点逐点回调
+  （载荷 point_id/type/quality/value_bits/timestamp/source_ts；鉴权拒绝/LWW 跳过/失败不触发）；
+  `log_fn` 接管 logbuf 与模块级诊断输出（全局 sink），不污染宿主 stdout/stderr。
+- **`sync:` YAML 段解析**：`rtdbd_conf.c` 支持 `node_id/self_addr/peers_file/enabled` 子集
+  （CLI/embed 显式字段优先）；未支持键（`listen`/`service_ids` 等）fail-fast 报行号；OFF 构建
+  `enabled: true` 配置错误，ON 构建可在未显式给 VSOA 开关时启用同步前端。
+- **保段 API**：公开 v2 API `indurtdb_h_detach()`（API 计数 118 = 62 + 56；计划目标 119=62+57），
+  owner detach 置 `IRT_HDR_FLAG_DETACHED` 并清零 owner_pid，下一次 attach 重新接管；v1
+  `indurtdb_detach()` 委托之；`rtdbd_embed_stop(rt, true)` 与启动失败路径使用 detach 保段。
+- **内嵌资源/缺陷**：`rtdbd_vsoa_adapter_destroy()` 释放 session/subtab（issue #42 W1 泄漏）；
+  单线程请求路径大缓冲（原 40KB/6KB/3KB 栈帧）改静态复用，降低嵌入线程栈占用；文档新增
+  `docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md`（API、线程契约、资源预算实测）。
+
+### Tests
+- 新增 `tests/integration/test_embed_runtime.cpp`（UDS PING/HEALTH/LIST/GET/WRITE/BATCH_READ/
+  BATCH_WRITE、鉴权拒绝无 change、normalize、keep_shm 重启、连续 8 轮 start/stop fd 泄漏断言、
+  log/enable_uds + stdout/stderr 静默断言、SIGPIPE/信号处置、sync YAML 覆盖/非法 self_addr/
+  不支持键/`enabled` OFF 拒绝；ON 追加 VSOA admin+peer 嵌入启停/端口文件清理/fd 与非法
+  `vsoa_bind` 拒绝）；ASan/LSan/UBSan 下离线 13/13 通过（含 LSan 泄漏检测），ON 15 用例。
+- `test_rtdbd_config` 增 supervisor 非法 `--sync-self-addr`/YAML `sync.self_addr` 回归
+  （修复前 RED：5s 超时无限 respawn；修复后 20ms 退出码 1/2）；`test_c_api_v2` 增 fork 子进程
+  detach 不改父段头与 non-owner detach；`test_c_snapshot_apply` 增陈旧/未注册整组拒绝不发 sink；
+  `test_c_logbuf` 增任意对齐字节缓冲导出用例（3/3）。
+- 新增 `tests/unit/test_c_logbuf.cpp`（实例/全局 sink）、`tests/unit/test_c_rtdbd_conf.cpp`
+  （sync 段 6 用例）；`test_c_snapshot_apply` 增 change sink 成功/LWW 跳过/部分失败用例；
+  `test_rtdbd_config` 增 CLI `--normalize-source-ts` 默认/开启与 sync fail-fast 用例；
+  `test_c_api_v2` 增 `indurtdb_h_detach` 保段用例；`scripts/verify_consume.sh` 增
+  `find_package` 消费 `InduRTDB::rtdbd_embed` 回归。
+
 ### Fixed
+- **UDS BATCH_READ/BATCH_WRITE 非对齐线缆缓冲（issue #42 测试中 UBSan 暴露）**：`count(4B)`
+  后紧跟含 `uint64` 的项结构，旧实现直接强转成对齐指针访问（对齐架构/UB 风险）。改为
+  逐项 `memcpy` 到对齐局部变量再处理，线缆字节布局与响应顺序不变。
+- **issue #42 独立评审整改（P1/P2）**：`indurtdb_h_detach()` 增加 fork/owner_pid 保护
+  （子进程/非 owner 不改写存活父进程段头）；`--sync-self-addr` 在 supervisor 分支前校验，
+  YAML `sync.self_addr` 非法按配置错误(2)处理，避免 worker 无限 respawn；嵌入 `vsoa_bind`
+  非法提前返回 `ERR_ARG`；VSOA `/session/rebind` 的 40KB 订阅 ID 缓冲改为静态复用；
+  `dispatch_list_snapshot`/`dispatch_log_snapshot` 改为对齐局部写回/`irt_logbuf_dump_bytes`
+  逐条 memcpy，消除非对齐强转 UB；`verify_consume.sh` 增强断言并补充 ON VSOA 嵌入、stdout/stderr
+  静默、非 owner/fork detach、陈旧/未注册快照不发 sink 等测试。
 - **rtdbd 全量快照 >10 万点（m580cn/1.9.9 前置）**：`/sync/snapshot/full` 源端改为 page 0 建命名点 id 缓存、按页只读（去 100k 静态点阵）；入站 apply 页数/总点数上限 200 页/102,400 → **512 页/262,144**，`g_pull_*` 按总点数（34.6MB）重组；页契约不变。
 - **全量快照拉取期间源端写导致整次拉取重置（issue #36/I-1）**：`/sync/snapshot/full`
   响应改为 page 0 钉住本次拉取 epoch、后续页回放该值（per-cli `pull_epoch_pin`，

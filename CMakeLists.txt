@@ -220,7 +220,9 @@ if(INDURTDB_BUILD_AGENT AND INDURTDB_ENABLE_VSOA AND INDURTDB_IS_TOP_LEVEL)
         rtdbd/src/stats.c
         rtdbd/src/subtab.c
         rtdbd/src/logbuf.c
-        rtdbd/src/cluster/rtdbd_epoch.c)
+        rtdbd/src/cluster/rtdbd_epoch.c
+        rtdbd/src/rtdbd_sink.c
+)
     target_include_directories(rtdbd-device-agent PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/rtdbd/include

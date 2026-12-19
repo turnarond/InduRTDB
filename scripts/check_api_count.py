@@ -23,8 +23,8 @@ v3.12 D8 计划新增公开 API（复评第二签硬条件 1）：
     方案已冻结 ``indurtdb_h_wait_sync()``，但**实现尚未开工**（§6 禁令）。
     若机械地把 EXPECTED_V2 改成 56，头文件实际仍 55，门禁会全程假红——
     用常量造假不是闭环。故登记 PLANNED_V2_APIS 台账：
-      * 当前基准保持与头文件一致的 55 / 117；
-      * 目标基准 56 / 118 由台账显式暴露（``--json`` 可机械核验）；
+      * 当前基准与头文件一致（issue #42 后为 56 / 118；wait_sync 未落地）；
+      * 目标基准 57 / 119 由台账显式暴露（``--json`` 可机械核验）；
       * 一旦该 API 真出现在头文件，本守卫要求 EXPECTED_* 已同步，否则 FAIL，
         防止实现期「加了 API 却忘改基准」静默漂移。
 """
@@ -39,13 +39,14 @@ from pathlib import Path
 # 失配会让整条流水线在 10 秒内直接失败，v3.7 开发期因此全程为红。改动 API 时务必同步此三处：
 #   本脚本 EXPECTED_* · SDK 手册首段计数 · 本注释的版本标注
 EXPECTED_V1 = 62   # v1 全局函数（v3.7 主题A/B 新增后为 62，此前漏更新致 CI 长期为红）
-EXPECTED_V2 = 55   # v2 句柄函数（v3.9 T4 名称域 _in×4 + set_partition 后为 55；此前 50）
-EXPECTED_TOTAL = EXPECTED_V1 + EXPECTED_V2  # 117
+EXPECTED_V2 = 56   # v2 句柄函数（v3.12.1 issue #42 新增 indurtdb_h_detach；此前 55）
+EXPECTED_TOTAL = EXPECTED_V1 + EXPECTED_V2  # 118（issue #42 后）
 
 # v3.12 D8 冻结新增的公开 API（实现期落地，届时须同步 EXPECTED_* 与 SDK 手册首段）。
+# issue #42 已落地 indurtdb_h_detach（v2 55→56，total 117→118）；wait_sync 仍为计划项。
 PLANNED_V2_APIS = ("indurtdb_h_wait_sync",)
-TARGET_V2 = EXPECTED_V2 + len(PLANNED_V2_APIS)      # 56
-TARGET_TOTAL = EXPECTED_TOTAL + len(PLANNED_V2_APIS)  # 118
+TARGET_V2 = EXPECTED_V2 + len(PLANNED_V2_APIS)      # 57
+TARGET_TOTAL = EXPECTED_TOTAL + len(PLANNED_V2_APIS)  # 119
 
 # 函数名允许含数字（如 indurtdb_h_write_int32 / indurtdb_read_uint32）。
 HEADER_RE = re.compile(r"\bindurtdb_[A-Za-z0-9_]+\s*\(")
@@ -100,7 +101,7 @@ def self_test():
         header.write_text("".join(fns), encoding="utf-8")
         res = evaluate(header.read_text(encoding="utf-8"))
         cases.append(("未落地时基准一致应 PASS", res["ok"] is True))
-        cases.append(("台账应暴露 56/118", res["target_v2"] == 56 and res["target_total"] == 118))
+        cases.append(("台账应暴露 57/119", res["target_v2"] == 57 and res["target_total"] == 119))
         cases.append(("未落地 API 应列为 pending", "indurtdb_h_wait_sync" in res["planned_pending"]))
 
         # 计划 API 落地但基准未同步 → 必须 FAIL（防实现期静默漂移）

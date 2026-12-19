@@ -26,10 +26,16 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
+#include <fcntl.h>
 #include <string>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 extern "C" {
 #include <indurtdb/indurtdb.h>
+#include "internal/irt_types.h"
 }
 
 namespace {
@@ -408,6 +414,120 @@ TEST_F(ApiV39, CreateRenameDeleteScoped) {
     EXPECT_EQ(id, 2u);
 
     indurtdb_h_close(h);
+}
+
+/* 13. issue #42：句柄级保段 detach（不 shm_unlink，可重新 attach 并接管 owner） */
+TEST_F(ApiV2Test, DetachKeepsSegmentAndReattaches) {
+    std::string name = uniq("detach");
+    std::string shm_path = "/indurtdb_" + name;
+    shm_unlink(shm_path.c_str());
+
+    indurtdb_cfg_t cfg{};
+    cfg.max_points = 16;
+    cfg.max_subscribers = 0;
+
+    indurtdb_t* h = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&h, name.c_str(), &cfg), 0);
+    ASSERT_EQ(indurtdb_h_write_int32(h, 1, 42), 0);
+
+    int fd = shm_open(shm_path.c_str(), O_RDONLY, 0);
+    ASSERT_GE(fd, 0);
+    close(fd);
+
+    /* detach：句柄释放但段保留 */
+    indurtdb_h_detach(h);
+    fd = shm_open(shm_path.c_str(), O_RDONLY, 0);
+    ASSERT_GE(fd, 0) << "detach 后段必须保留（不得 shm_unlink）";
+    close(fd);
+
+    /* 重新 open 应 attach 既有段、成为 owner 且读到原值 */
+    indurtdb_t* h2 = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&h2, name.c_str(), &cfg), 0);
+    int32_t v = 0;
+    ASSERT_EQ(indurtdb_h_read_int32(h2, 1, &v), 0);
+    EXPECT_EQ(v, 42);
+
+    /* owner close 后段被清理 */
+    indurtdb_h_close(h2);
+    fd = shm_open(shm_path.c_str(), O_RDONLY, 0);
+    EXPECT_EQ(fd, -1);
+    if (fd >= 0) close(fd);
+}
+
+/* 14. issue #42 评审 P1-2：fork 子进程 detach 不得改写在存活父进程的段头 */
+TEST_F(ApiV2Test, ForkChildDetachDoesNotMutateParentHeader) {
+    std::string name = uniq("forkdetach");
+    std::string shm_path = "/indurtdb_" + name;
+    shm_unlink(shm_path.c_str());
+
+    indurtdb_cfg_t cfg{};
+    cfg.max_points = 16;
+    cfg.max_subscribers = 0;
+
+    indurtdb_t* h = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&h, name.c_str(), &cfg), 0);
+    ASSERT_EQ(indurtdb_h_write_int32(h, 1, 42), 0);
+
+    pid_t child = fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+        indurtdb_h_detach(h);
+        _exit(0);
+    }
+    int st = 0;
+    ASSERT_EQ(waitpid(child, &st, 0), child);
+    ASSERT_TRUE(WIFEXITED(st));
+    ASSERT_EQ(WEXITSTATUS(st), 0);
+
+    int fd = shm_open(shm_path.c_str(), O_RDONLY, 0);
+    ASSERT_GE(fd, 0);
+    irt_header_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    ASSERT_EQ(pread(fd, &hdr, sizeof(hdr), 0), (ssize_t)sizeof(hdr));
+    close(fd);
+    EXPECT_EQ(hdr.owner_pid, (int32_t)getpid())
+        << "子进程 detach 不得清零父进程段头 owner_pid";
+    EXPECT_EQ(hdr.flags & IRT_HDR_FLAG_DETACHED, 0u)
+        << "子进程 detach 不得置父进程段头 DETACHED 标记";
+
+    /* 父进程仍可正常读写；owner close 仍应清理段 */
+    int32_t v = 0;
+    ASSERT_EQ(indurtdb_h_read_int32(h, 1, &v), 0);
+    EXPECT_EQ(v, 42);
+    indurtdb_h_close(h);
+    fd = shm_open(shm_path.c_str(), O_RDONLY, 0);
+    EXPECT_EQ(fd, -1);
+    if (fd >= 0) close(fd);
+}
+
+/* 15. issue #42：非 owner detach 不删段、不改 owner 语义（等价 close） */
+TEST_F(ApiV2Test, NonOwnerDetachKeepsOwnerSegment) {
+    std::string name = uniq("nonowner");
+    std::string shm_path = "/indurtdb_" + name;
+    shm_unlink(shm_path.c_str());
+
+    indurtdb_cfg_t cfg{};
+    cfg.max_points = 16;
+    cfg.max_subscribers = 0;
+
+    indurtdb_t* owner = nullptr;
+    indurtdb_t* attacher = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&owner, name.c_str(), &cfg), 0);
+    ASSERT_EQ(indurtdb_h_write_int32(owner, 1, 77), 0);
+    ASSERT_EQ(indurtdb_h_open(&attacher, name.c_str(), &cfg), 0);
+
+    indurtdb_h_detach(attacher);  /* 非 owner：不得删除段或有 DETACHED 语义影响 */
+    int fd = shm_open(shm_path.c_str(), O_RDONLY, 0);
+    ASSERT_GE(fd, 0);
+    close(fd);
+    int32_t v = 0;
+    ASSERT_EQ(indurtdb_h_read_int32(owner, 1, &v), 0);
+    EXPECT_EQ(v, 77);
+
+    indurtdb_h_close(owner);
+    fd = shm_open(shm_path.c_str(), O_RDONLY, 0);
+    EXPECT_EQ(fd, -1);
+    if (fd >= 0) close(fd);
 }
 
 }  // namespace

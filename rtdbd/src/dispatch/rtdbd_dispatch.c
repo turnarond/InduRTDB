@@ -9,8 +9,10 @@
 
 #include "stats.h" /* g_stats（进程内共享统计，非传输） */
 #include "cluster/rtdbd_epoch.h" /* 本地写推进 epoch（成功出口唯一挂点） */
+#include "rtdbd_sink.h" /* issue #42：写成功变更 sink */
 
 #include <string.h>
+#include <time.h>
 
 uint16_t rtdbd_st_to_vsoa_status(uint8_t st) {
     /* doc 13 §7.2：rtdbd status 用 0x80 + RTDBD_ST_*，7 个状态码无损映射。
@@ -72,8 +74,15 @@ const char *rtdbd_url_from_opcode(uint16_t opcode) {
 
 /* 写入点位（自 rtdbd.c 的 do_write 搬迁）：量程位计算 + 一次性落值。
  * 纯逻辑，不含传输依赖。返回 0 成功；-99 表示请求不支持（→ BAD_REQUEST）。 */
+static uint64_t realtime_now_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0u;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 static int dispatch_do_write(indurtdb_t *h, const rtdbd_write_req_t *w,
-                             indurtdb_meta_t *meta)
+                             indurtdb_meta_t *meta, bool normalize_source_ts)
 {
     memset(meta, 0, sizeof(*meta));
 
@@ -90,10 +99,16 @@ static int dispatch_do_write(indurtdb_t *h, const rtdbd_write_req_t *w,
                                      meta->eur_min, meta->eur_max, v);
     }
 
+    /* issue #42：可选 0 采集时刻归一化（默认关闭保持既有契约）。 */
+    rtdbd_write_req_t w2 = *w;
+    if (normalize_source_ts && w2.source_ts_ns == 0u) {
+        w2.source_ts_ns = realtime_now_ns();
+    }
+
     /* 一次性落值 + 量程位（quality 基础码恒为 GOOD） */
     uint8_t quality = INDURTDB_QUALITY_MAKE(INDURTDB_QUALITY_GOOD, lim);
-    return indurtdb_h_write_quality_ts(h, w->point_id, w->type, &w->value_bits,
-                                       w->source_ts_ns, quality);
+    return indurtdb_h_write_quality_ts(h, w2.point_id, w2.type, &w2.value_bits,
+                                       w2.source_ts_ns, quality);
 }
 
 uint16_t rtdbd_dispatch_write(indurtdb_t *h, const irt_policy_t *policy,
@@ -124,7 +139,7 @@ uint16_t rtdbd_dispatch_write(indurtdb_t *h, const irt_policy_t *policy,
         return RTDBD_ST_DENIED;
     }
 
-    int rc = dispatch_do_write(h, w, out_meta);
+    int rc = dispatch_do_write(h, w, out_meta, conf->normalize_source_ts != 0u);
     if (rc == -99) {
         return RTDBD_ST_BAD_REQUEST;
     }
@@ -138,6 +153,21 @@ uint16_t rtdbd_dispatch_write(indurtdb_t *h, const irt_policy_t *policy,
     /* 本地写推进 epoch（F3b 收敛）：仅成功出口推进；同步 apply 直调库不经此、
      * config 加载直写 shm 不经此——两者不污染本机 epoch。进程级单调、不落盘。 */
     (void)rtdbd_epoch_next();
+    /* issue #42：可注入变更 sink（写权威唯一成功出口，覆盖 UDS/VSOA/batch）。 */
+    if (rtdbd_sink_active()) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(h, w->point_id, &pt) == 0) {
+            rtdbd_embed_change_t ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.point_id      = w->point_id;
+            ev.type          = pt.type;
+            ev.quality       = pt.quality;
+            memcpy(&ev.value_bits, &pt.value, sizeof(ev.value_bits));
+            ev.timestamp_ns  = pt.timestamp_ns;
+            ev.source_ts_ns  = pt.source_timestamp_ns;
+            rtdbd_sink_emit(&ev);
+        }
+    }
     /* 审计与变更通知由前端负责（传输特有副作用），见 dispatch.h 的拆分表。 */
     return RTDBD_ST_OK;
 }
@@ -181,11 +211,15 @@ uint16_t rtdbd_dispatch_notify(indurtdb_t *h, const rtdbd_write_req_t *w,
     nt.timestamp_ns = 0;
 
     /* 时间戳与质量取当前点值：写路径可能把 TIMEOUT 恢复为 GOOD，通知必须携带
-     * 当前质量（读点而非假定 GOOD，可保留量程位）。 */
+     * 当前质量（读点而非假定 GOOD，可保留量程位）。
+     * issue #42：source_ts 也以库内落值为准（0 时刻归一化后通知须与实际一致）。 */
     indurtdb_point_t pt;
     if (indurtdb_h_read_point(h, w->point_id, &pt) == 0) {
         nt.timestamp_ns = pt.timestamp_ns;
         nt.reserved[0]  = pt.quality;
+        /* 请求显式携带 source_ts 时保持既有语义（未落值调用 notify 的旧契约）；
+         * 仅在请求为 0 时取库内落值（覆盖 normalize_source_ts_ns 归一化结果）。 */
+        if (nt.source_ts_ns == 0u) nt.source_ts_ns = pt.source_timestamp_ns;
     }
     memcpy(out_notify, &nt, sizeof(nt));
     return 0 /* RTDBD_ST_OK */;
@@ -394,20 +428,23 @@ uint16_t rtdbd_dispatch_list_snapshot(indurtdb_t *h, const rtdbd_conf_t *conf,
                                      : max;
     uint32_t hard_cap  = (uint32_t)(cap / sizeof(rtdbd_point_info_t));
     if (entry_cap > hard_cap) entry_cap = hard_cap;
-    rtdbd_point_info_t *arr = (rtdbd_point_info_t *)buf;
     uint32_t n = 0u;
     for (uint32_t id = offset; id < max_points && n < entry_cap; ++id) {
         indurtdb_point_t pt;
         if (indurtdb_h_read_point(h, id, &pt) != 0) continue;
         if (pt.name[0] == '\0') continue;
         if (partition != RTDBD_PARTITION_ALL && pt.partition != partition) continue;
-        rtdbd_point_info_t *e = &arr[n++];
-        e->point_id  = id;
-        e->type      = pt.type;
-        e->access    = pt.access;
-        e->partition = pt.partition;
-        memset(e->name, 0, sizeof(e->name));
-        memcpy(e->name, pt.name, sizeof(e->name) - 1u);
+        /* buf 为不保证对齐的线缆字节缓冲：经对齐局部变量 + memcpy 逐项写入，
+         * 避免把 uint8_t* 强转为结构数组产生对齐 UB（评审 P2）。 */
+        rtdbd_point_info_t e;
+        memset(&e, 0, sizeof(e));
+        e.point_id  = id;
+        e.type      = pt.type;
+        e.access    = pt.access;
+        e.partition = pt.partition;
+        memcpy(e.name, pt.name, sizeof(e.name) - 1u);
+        memcpy(buf + (size_t)n * sizeof(e), &e, sizeof(e));
+        n++;
     }
     *out_len = (size_t)n * sizeof(rtdbd_point_info_t);
     return RTDBD_ST_OK;
@@ -423,7 +460,7 @@ uint16_t rtdbd_dispatch_log_snapshot(const irt_logbuf_t *logbuf, uint32_t max,
                          ? RTDBD_LOG_CAPACITY : max;
     uint32_t hard_cap = (uint32_t)(cap / sizeof(rtdbd_log_entry_t));
     if (n_req > hard_cap) n_req = hard_cap; /* VSOA 8192/128=64 截断 */
-    uint32_t n = irt_logbuf_dump(logbuf, (rtdbd_log_entry_t *)buf, n_req);
+    uint32_t n = irt_logbuf_dump_bytes(logbuf, buf, cap, n_req);
     *out_len = (size_t)n * sizeof(rtdbd_log_entry_t);
     return RTDBD_ST_OK;
 }

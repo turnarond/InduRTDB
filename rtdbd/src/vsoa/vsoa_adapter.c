@@ -395,6 +395,10 @@ static uint16_t vsoa_hello(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
     return RTDBD_ST_OK;
 }
 
+/* issue #42 评审 P2：/session/rebind 订阅 ID 缓冲改为静态复用，避免 40KB 栈帧
+ * （运行时单线程串行调用；与 UDS 侧 g_uds_restore_ids 同策略）。 */
+static uint32_t g_vsoa_rebind_ids[RTDBD_SUB_MAX];
+
 /* h-A：/session/rebind —— 重连后回传 session_id，服务端按快照恢复订阅点集。
  * 须已 hello（cred_ok）；身份字段取当前会话（每次 hello 重建），与快照记录
  * 比对一致（纵深防御）才恢复；成功后消费快照（remove 防重复恢复）。 */
@@ -424,12 +428,12 @@ static uint16_t vsoa_session_rebind(rtdbd_vsoa_adapter_t *a, vsoa_cli_id_t id,
                        sess->service_id);
     }
 
-    uint32_t ids[RTDBD_SUB_MAX];
     uint32_t n = 0u;
-    if (!rtdbd_sub_snapshot_load(rb.session_id, &ident, ids, RTDBD_SUB_MAX, &n)) {
+    if (!rtdbd_sub_snapshot_load(rb.session_id, &ident, g_vsoa_rebind_ids,
+                                 RTDBD_SUB_MAX, &n)) {
         return RTDBD_ST_NOT_FOUND; /* 未命中/身份不符/超容量：显式失败，不误装 */
     }
-    if (!rtdbd_session_install_subs(sess, ids, n)) {
+    if (!rtdbd_session_install_subs(sess, g_vsoa_rebind_ids, n)) {
         return RTDBD_ST_INTERNAL;
     }
     (void)rtdbd_sub_snapshot_remove(rb.session_id);
@@ -1593,6 +1597,13 @@ void rtdbd_vsoa_adapter_destroy(rtdbd_vsoa_adapter_t *a)
     }
     if (a->server) {
         vsoa_server_close(a->server);
+    }
+    /* issue #42：释放各连接会话订阅表（W1 报告 adapter_destroy 泄漏；旧实现漏 free）。 */
+    for (uint32_t i = 0; i < RTDBD_VSOA_MAX_CLI; ++i) {
+        if (a->cli[i].used) {
+            rtdbd_session_free(&a->cli[i].session);
+            a->cli[i].used = false;
+        }
     }
     free(a->snap_ids);
     free(a);

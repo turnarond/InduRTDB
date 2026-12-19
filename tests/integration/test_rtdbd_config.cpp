@@ -763,6 +763,162 @@ TEST(RtdbdConfig, UnknownRtdbdKeyExits2)
     EXPECT_NE(err.find("line 2"), std::string::npos) << err;
 }
 
+namespace {
+
+/* 启动 CLI rtdbd、写入 source_ts_ns=0、GET 读回 source_ts_ns；失败返回 UINT64_MAX。 */
+uint64_t cli_write_zero_ts_get(const char* instance, const char* policy_tag,
+                               bool normalize)
+{
+    std::string sock = std::string("/tmp/indurtdb_") + instance + ".sock";
+    std::string cfg = make_tmp_file(std::string(policy_tag) + ".yaml", kValidConfig);
+    char pol[128];
+    snprintf(pol, sizeof(pol), "%lu:*:0:63\n", (unsigned long)getuid());
+    std::string pol_path = make_tmp_file(std::string(policy_tag) + "_pol.txt", pol);
+    unlink(sock.c_str());
+    shm_unlink((std::string("/indurtdb_") + instance).c_str());
+
+    std::vector<std::string> args = {
+        "--socket", sock, "--instance", instance, "--config", cfg,
+        "--policy", pol_path, "--max-points", "64", "--max-subs", "4"
+    };
+    if (normalize) args.push_back("--normalize-source-ts");
+
+    pid_t pid = spawn_rtdbd(args);
+    if (pid <= 0) return UINT64_MAX;
+    if (!wait_for_rtdbd(pid, sock)) {
+        stop_rtdbd(pid, sock);
+        return UINT64_MAX;
+    }
+    int fd = connect_to(sock);
+    if (fd < 0) {
+        stop_rtdbd(pid, sock);
+        return UINT64_MAX;
+    }
+
+    rtdbd_write_req_t w;
+    memset(&w, 0, sizeof(w));
+    int32_t iv = 123;
+    w.point_id = 10;
+    w.type = RTDBD_TYPE_INT32;
+    memcpy(&w.value_bits, &iv, sizeof(iv));
+    w.source_ts_ns = 0;
+    rtdbd_resp_hdr_t resp;
+    std::vector<uint8_t> body;
+    uint64_t got = UINT64_MAX;
+    if (raw_exchange(fd, RTDBD_OP_WRITE, &w, sizeof(w), &resp, &body) &&
+        resp.status == RTDBD_ST_OK) {
+        rtdbd_get_req_t q;
+        q.point_id = 10;
+        if (raw_exchange(fd, RTDBD_OP_GET, &q, sizeof(q), &resp, &body) &&
+            resp.status == RTDBD_ST_OK && body.size() == sizeof(rtdbd_get_resp_t)) {
+            rtdbd_get_resp_t g;
+            memcpy(&g, body.data(), sizeof(g));
+            got = g.source_ts_ns;
+        }
+    }
+    close(fd);
+    stop_rtdbd(pid, sock);
+    drop_segment(instance);
+    unlink(cfg.c_str());
+    unlink(pol_path.c_str());
+    return got;
+}
+
+}  // namespace
+
+/* issue #42：--normalize-source-ts 默认关闭，source_ts_ns=0 原样保留。 */
+TEST(RtdbdConfig, CliNormalizeSourceTsDefaultOffKeepsZero)
+{
+    uint64_t ts = cli_write_zero_ts_get("cfg_norm_off", "cfg_norm_off", false);
+    ASSERT_NE(ts, UINT64_MAX);
+    EXPECT_EQ(ts, 0u);
+}
+
+/* issue #42：--normalize-source-ts 打开后，0 时间戳归一化为墙钟。 */
+TEST(RtdbdConfig, CliNormalizeSourceTsWritesWallClock)
+{
+    uint64_t ts = cli_write_zero_ts_get("cfg_norm_on", "cfg_norm_on", true);
+    ASSERT_NE(ts, UINT64_MAX);
+    EXPECT_GT(ts, 1700000000000000000ull);
+}
+
+/* issue #42：sync: 段不支持键 fail-fast（退出码 2 + 行号）。 */
+TEST(RtdbdConfig, SyncUnsupportedKeyExits2)
+{
+    std::string cfg = make_tmp_file("cfg_sync_bad.yaml",
+                                    "sync:\n"
+                                    "  node_id: n1\n"
+                                    "  service_ids: \"1,2\"\n"
+                                    "points:\n");
+    std::string err;
+    int code = run_rtdbd({
+        "--socket", "/tmp/indurtdb_cfg_sync_bad.sock",
+        "--instance", "cfg_sync_bad",
+        "--config", cfg,
+        "--max-points", "64"
+    }, &err);
+    EXPECT_EQ(code, 2) << err;
+    EXPECT_NE(err.find("invalid config"), std::string::npos) << err;
+    EXPECT_NE(err.find("line 3"), std::string::npos) << err;
+}
+
+#ifndef TEST_VSOA_BUILD
+/* issue #42：OFF 构建下 sync.enabled=true 配置校验失败（退出码 2）。 */
+TEST(RtdbdConfig, SyncEnabledTrueWithoutVsoaExits2)
+{
+    std::string cfg = make_tmp_file("cfg_sync_en.yaml",
+                                    "sync:\n"
+                                    "  enabled: true\n");
+    std::string err;
+    int code = run_rtdbd({
+        "--socket", "/tmp/indurtdb_cfg_sync_en.sock",
+        "--instance", "cfg_sync_en",
+        "--config", cfg,
+        "--max-points", "64"
+    }, &err);
+    EXPECT_EQ(code, 2) << err;
+    EXPECT_NE(err.find("sync.enabled=true requires INDURTDB_ENABLE_VSOA=ON"),
+              std::string::npos) << err;
+}
+#endif
+
+/* issue #42 评审 P1-1：--supervise + 非法 --sync-self-addr 必须立即退出码 1，不无限 respawn。 */
+TEST(RtdbdConfig, SupervisorInvalidSyncSelfAddrExits1)
+{
+    std::string err;
+    int code = run_rtdbd({
+        "--supervise",
+        "--socket", "/tmp/indurtdb_cfg_sup_bad.sock",
+        "--instance", "cfg_sup_bad",
+        "--max-points", "64",
+        "--sync-self-addr", "not-an-ip"
+    }, &err);
+    EXPECT_EQ(code, 1);
+    if (code == 1) {
+        EXPECT_NE(err.find("invalid --sync-self-addr"), std::string::npos) << err;
+    }
+}
+
+/* issue #42 评审 P1-1 扩展：YAML sync.self_addr 非法在 supervisor 下应为配置错误(2)且停止 respawn。 */
+TEST(RtdbdConfig, SupervisorInvalidSyncSelfAddrYamlExits2)
+{
+    std::string cfg = make_tmp_file("cfg_sup_badyaml.yaml",
+                                    "sync:\n"
+                                    "  self_addr: not-an-ip\n");
+    std::string err;
+    int code = run_rtdbd({
+        "--supervise",
+        "--socket", "/tmp/indurtdb_cfg_sup_badyaml.sock",
+        "--instance", "cfg_sup_badyaml",
+        "--config", cfg,
+        "--max-points", "64"
+    }, &err);
+    EXPECT_EQ(code, 2);
+    if (code == 2) {
+        EXPECT_NE(err.find("invalid --sync-self-addr"), std::string::npos) << err;
+    }
+}
+
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);

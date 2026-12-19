@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-19T04:13:09.060308+00:00",
+  "capturedAtNs": 1797653589060307808,
+  "artifacts": [
+    {
+      "path": "v3.12.1-rtdbd可嵌入运行时.md",
+      "md5": "4c6e4649f593610071cc9cc9d47be5b8",
+      "size": 8753,
+      "mtimeNs": 1797653586756372382,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/CMakeLists.txt",
+      "md5": "d343631390130c37aa0e575e77f25601",
+      "size": 4295,
+      "mtimeNs": 1796005279217037881,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/rtdbd.c",
+      "md5": "8e70f9125ab63a19409c0f2a16470dc9",
+      "size": 143033,
+      "mtimeNs": 1797651456162316785,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/include/rtdbd/protocol.h",
+      "md5": "2d6af5bb0c889a7ffcbf38ca2e7993a5",
+      "size": 16487,
+      "mtimeNs": 1795683427085952324,
+      "birthNs": null
+    },
+    {
+      "path": "../../../include/indurtdb/indurtdb.h",
+      "md5": "10b43f69425220c997c7a28beaba17dd",
+      "size": 28088,
+      "mtimeNs": 1796005654193503905,
+      "birthNs": null
+    },
+    {
+      "path": "../../../src/api/indurtdb.c",
+      "md5": "7945de968e50676f37e8c4dca9f269bd",
+      "size": 54565,
+      "mtimeNs": 1796376336561819236,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/rtdbd_conf.c",
+      "md5": "b943c1bf4b27f2a3dfd5706ec6420690",
+      "size": 8365,
+      "mtimeNs": 1794359236963140120,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/rtdbd_conf.h",
+      "md5": "0151df01ad69cf63426bf1b396625106",
+      "size": 3456,
+      "mtimeNs": 1794359236963251241,
+      "birthNs": null
+    }
+  ]
+}

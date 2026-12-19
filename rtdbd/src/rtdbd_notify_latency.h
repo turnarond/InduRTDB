@@ -44,6 +44,8 @@ rtdbd_notify_latency_stats_t rtdbd_notify_latency_stats(void);
 
 /* 仅供单测：重置全局环与聚合（非生产 API）。 */
 void rtdbd_notify_latency_reset_for_test(void);
+/* issue #42：运行时 stop/start 复位。 */
+void rtdbd_notify_latency_reset(void);
 
 #ifdef __cplusplus
 }

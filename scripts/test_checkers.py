@@ -557,7 +557,7 @@ def main():
         # D8 计划新增 API 台账：方案已决定加公开 API，门禁须显式登记而非静默按旧数校验
         r = run("check_api_count.py", ["--json"])
         failed += check(r.returncode == 0 and "planned_v2_apis" in r.stdout
-                        and '"target_v2": 56' in r.stdout and '"target_total": 118' in r.stdout,
+                        and '"target_v2": 57' in r.stdout and '"target_total": 119' in r.stdout,
                         "api count declares D8 planned API and target baseline")
         r = run("check_api_count.py", ["--self-test"])
         failed += check(r.returncode == 0, "api count planned-ledger self-test passes")

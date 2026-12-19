@@ -9,20 +9,47 @@ trap 'rm -rf "$WORK"' EXIT
 PREFIX="$WORK/install"
 JOBS="$(nproc)"
 
-echo "== [1/4] 构建并安装 InduRTDB -> $PREFIX =="
+echo "== [1/5] 构建并安装 InduRTDB -> $PREFIX =="
 cmake -S "$REPO_ROOT" -B "$WORK/indurtdb-build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" > /dev/null
 cmake --build "$WORK/indurtdb-build" -j"$JOBS" > /dev/null
 cmake --install "$WORK/indurtdb-build" --prefix "$PREFIX" > /dev/null
 
-echo "== [2/4] find_package 消费 starter =="
+echo "== [2/5] find_package 消费 starter =="
 cmake -S "$REPO_ROOT/templates/indurtdb-starter" -B "$WORK/starter-fp" \
     -DCMAKE_PREFIX_PATH="$PREFIX" > /dev/null
 cmake --build "$WORK/starter-fp" -j"$JOBS" > /dev/null
 "$WORK/starter-fp/starter"
 
-echo "== [3/4] pkg-config 解析 =="
+echo "== [3/5] find_package 消费 rtdbd_embed（issue #42） =="
+mkdir -p "$WORK/embed-consumer"
+cat > "$WORK/embed-consumer/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.15)
+project(embed_consumer C)
+find_package(InduRTDB REQUIRED)
+add_executable(embed_consumer main.c)
+target_link_libraries(embed_consumer PRIVATE InduRTDB::rtdbd_embed)
+EOF
+cat > "$WORK/embed-consumer/main.c" <<'EOF'
+#include <string.h>
+#include <rtdbd/rtdbd_embed.h>
+int main(void)
+{
+    rtdbd_embed_cfg_t cfg;
+    rtdbd_embed_cfg_init(&cfg);
+    if (!cfg.instance || strcmp(cfg.instance, "default") != 0) return 1;
+    if (!rtdbd_embed_strerror(RTDBD_EMBED_OK) ||
+        strcmp(rtdbd_embed_strerror(RTDBD_EMBED_OK), "ok") != 0) return 1;
+    return 0;
+}
+EOF
+cmake -S "$WORK/embed-consumer" -B "$WORK/embed-side" \
+    -DCMAKE_PREFIX_PATH="$PREFIX" > /dev/null
+cmake --build "$WORK/embed-side" -j"$JOBS" > /dev/null
+"$WORK/embed-side/embed_consumer"
+
+echo "== [4/5] pkg-config 解析 =="
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
 pkg-config --exists --print-errors indurtdb
 echo "pkg-config modversion: $(pkg-config --modversion indurtdb)"
@@ -34,7 +61,7 @@ if [ "$PC_PREFIX" != "$PREFIX" ]; then
 fi
 echo "prefix consistency OK"
 
-echo "== [4/4] FetchContent 消费 starter (离线 SOURCE_DIR) =="
+echo "== [5/5] FetchContent 消费 starter (离线 SOURCE_DIR) =="
 cmake -S "$REPO_ROOT/templates/indurtdb-starter" -B "$WORK/starter-fc" \
     -DSTARTER_USE_FETCHCONTENT=ON -DINDURTDB_SOURCE_DIR="$REPO_ROOT" > /dev/null
 cmake --build "$WORK/starter-fc" -j"$JOBS" > /dev/null

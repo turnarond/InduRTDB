@@ -1,6 +1,6 @@
 # InduRTDB — Industrial Real-Time Database
 
-> **当前版本 v3.12.1（正式版 `v3.12.1`）**：B 段 P3/P6/P7/P8/P9/P10/P11 七项均按现场机器证据置 `measured`，发布门归零（`release_gate.py --conditions` FAIL=0）；`check_all.sh` ALL GREEN、OFF ctest 80/80、API 117。已合入 `main`/`release/v3.12`；正式 tag 与推送状态见 [`CHANGELOG`](./CHANGELOG.md)。历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。详见 [`交付说明-v3.12.1`](./docs/交付说明-v3.12.1.md)。
+> **当前版本 v3.12.1（正式版 `v3.12.1`）**：B 段 P3/P6/P7/P8/P9/P10/P11 七项均按现场机器证据置 `measured`，发布门归零（`release_gate.py --conditions` FAIL=0）；`check_all.sh` ALL GREEN、OFF ctest 80/80、发布时 API 117（issue #42 新增 `indurtdb_h_detach` 后当前为 118）。已合入 `main`/`release/v3.12`；正式 tag 与推送状态见 [`CHANGELOG`](./CHANGELOG.md)。历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。详见 [`交付说明-v3.12.1`](./docs/交付说明-v3.12.1.md)。
 
 **纯 C11 实现** 的工业实时数据库,面向边缘控制的超低延迟、多进程共享内存数据中枢。
 
@@ -105,6 +105,14 @@ systemd 部署需配套 `RestartPreventExitStatus=2 4`。
 - `kill -USR1 <pid>`：把运行统计写入 `--stats-file`（默认 `/tmp/rtdbd.stats`）。
 - 运行日志：`RTDBD_OP_GET_LOG`（128 条定长环形缓冲）。
 
+### 嵌入运行时（issue #42）
+
+同一份 rtdbd 运行时拆为静态库 `rtdbd_embed`（`InduRTDB::rtdbd_embed`）与薄 CLI `rtdbd`：
+宿主可链接 `<rtdbd/rtdbd_embed.h>`，用 `rtdbd_embed_start/poll/stop(keep_shm)/destroy`
+在进程内承载 UDS/VSOA 写权威、策略、变更 sink 与日志 sink，也可继续独立运行 `rtdbd`。
+公开头新增 v2 保段 API `indurtdb_h_detach()`（API 118 = 62 + 56）。详见
+[`docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md`](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md)。
+
 ### 背压
 
 每连接定长 **1024** 个 40B 通用出站帧（零堆）。v3.11 为 10k 快照预留
@@ -184,6 +192,7 @@ v3.1.0 — 纯 C11 重写,C++ API 已移除。共享内存布局与 v2.x 逐字�
 ## 文档
 
 - [集成指南](docs/05-SDK手册/04-集成指南.md) — find_package / pkg-config / FetchContent 三种集成方式
+- [rtdbd 嵌入式运行时指南](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md) — issue #42：rtdbd_embed 库目标、生命周期 API、回调与资源预算
 - [完整文档目录](docs/README.md) — 白皮书、设计、API 参考等
 
 ## 许可证

@@ -6,10 +6,12 @@
 #include <cstring>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 #include "indurtdb/indurtdb.h"
 #include "cluster/rtdbd_epoch.h"
 #include "cluster/rtdbd_snapshot_apply.h"
 #include "cluster/rtdbd_sync_logic.h"
+#include "rtdbd_sink.h"
 
 namespace {
 
@@ -24,6 +26,7 @@ protected:
 
     void SetUp() override {
         static int seq = 0;
+        rtdbd_sink_clear();
         rtdbd_epoch_reset_for_test();
         rtdbd_snapshot_apply_reset_for_test();
         indurtdb_cfg_t cfg{}; cfg.max_points = 64; cfg.max_subscribers = 0;
@@ -50,6 +53,7 @@ protected:
         ASSERT_EQ(rtdbd_epoch_current(), 1u);
     }
     void TearDown() override {
+        rtdbd_sink_clear();
         rtdbd_snapshot_apply_reset_for_test();
         rtdbd_epoch_reset_for_test();
         if (h) indurtdb_h_close(h);
@@ -367,4 +371,94 @@ TEST_F(SnapshotApplyTest, LwwDisjointConcurrentWritesBothPreserved) {
         EXPECT_EQ(cur.value.i, 100); /* 更旧的入站值全部跳过 */
     }
     EXPECT_GT(rtdbd_epoch_current(), 3u); /* 有跳过 → 推高触发对端回拉 */
+}
+
+// issue #42：嵌入 change sink —— 快照成功应用的点逐点回调；LWW 跳过点不回调。
+struct SnapshotSinkCapture {
+    std::vector<rtdbd_embed_change_t> events;
+};
+
+static void snapshot_sink_cb(void *ctx, const rtdbd_embed_change_t *ev)
+{
+    if (ctx && ev) static_cast<SnapshotSinkCapture *>(ctx)->events.push_back(*ev);
+}
+
+TEST_F(SnapshotApplyTest, SinkEmitsAppliedPointsAndSkipsLwwSkipped)
+{
+    SnapshotSinkCapture cap;
+    rtdbd_sink_set(snapshot_sink_cb, &cap);
+
+    uint32_t in_ids[2] = { ids[0], ids[1] };
+    indurtdb_point_t in[2];
+    memset(in, 0, sizeof(in));
+    in[0].type = INDURTDB_TYPE_INT32;
+    in[0].quality = INDURTDB_QUALITY_GOOD;
+    in[0].value.i = 777;
+    in[0].source_timestamp_ns = 5000u; /* 新于本地 1000 → 应用 */
+    in[1].type = INDURTDB_TYPE_INT32;
+    in[1].quality = INDURTDB_QUALITY_GOOD;
+    in[1].value.i = 666;
+    in[1].source_timestamp_ns = 500u; /* 旧于本地 1001 → LWW 跳过 */
+
+    uint32_t applied = 0, failed = 0;
+    ASSERT_TRUE(rtdbd_snapshot_apply(h, in_ids, in, 2u, 2u, &applied, &failed));
+    EXPECT_EQ(applied, 1u);
+    EXPECT_EQ(failed, 0u);
+    EXPECT_EQ(rtdbd_snapshot_apply_last_skipped(), 1u);
+
+    ASSERT_EQ(cap.events.size(), 1u);
+    EXPECT_EQ(cap.events[0].point_id, in_ids[0]);
+    EXPECT_EQ(cap.events[0].type, (uint8_t)INDURTDB_TYPE_INT32);
+    EXPECT_EQ(cap.events[0].quality, (uint8_t)INDURTDB_QUALITY_GOOD);
+    int32_t v = 0;
+    memcpy(&v, &cap.events[0].value_bits, sizeof(v));
+    EXPECT_EQ(v, 777);
+    EXPECT_EQ(cap.events[0].source_ts_ns, 5000u);
+    EXPECT_GT(cap.events[0].timestamp_ns, 0u);
+}
+
+TEST_F(SnapshotApplyTest, SinkSilentOnStaleAndUnregisteredRejection)
+{
+    SnapshotSinkCapture cap;
+    rtdbd_sink_set(snapshot_sink_cb, &cap);
+
+    /* 陈旧快照整组拒绝：不发回调 */
+    uint32_t applied = 0, failed = 0;
+    EXPECT_FALSE(rtdbd_snapshot_apply(h, ids, pts[1], kN, 0u, &applied, &failed));
+    EXPECT_TRUE(cap.events.empty()) << "陈旧快照整组拒绝不应触发 change 回调";
+
+    /* 范围内未注册点整组拒绝：不发回调 */
+    uint32_t unreg_id = 60u;  /* SetUp max_points=64，仅注册了 1..8 */
+    indurtdb_point_t unreg[1];
+    memset(unreg, 0, sizeof(unreg));
+    unreg[0].type = INDURTDB_TYPE_INT32;
+    unreg[0].quality = INDURTDB_QUALITY_GOOD;
+    unreg[0].value.i = 555;
+    unreg[0].source_timestamp_ns = 9000u;
+    EXPECT_FALSE(rtdbd_snapshot_apply(h, &unreg_id, unreg, 1u, 2u, &applied, &failed));
+    EXPECT_TRUE(cap.events.empty()) << "未注册点整组拒绝不应触发 change 回调";
+}
+
+TEST_F(SnapshotApplyTest, SinkEmitsOnlySuccessfulPointsOnPartialFailure)
+{
+    SnapshotSinkCapture cap;
+    rtdbd_sink_set(snapshot_sink_cb, &cap);
+
+    uint32_t in_ids[3] = { ids[0], 9999u, ids[2] };
+    indurtdb_point_t in[3];
+    for (int i = 0; i < 3; ++i) {
+        memset(&in[i], 0, sizeof(in[i]));
+        in[i].type = INDURTDB_TYPE_INT32;
+        in[i].quality = INDURTDB_QUALITY_GOOD;
+        in[i].value.i = 300 + i;
+        in[i].source_timestamp_ns = 6000u + (uint32_t)i;
+    }
+    uint32_t applied = 0, failed = 0;
+    EXPECT_FALSE(rtdbd_snapshot_apply(h, in_ids, in, 3u, 2u, &applied, &failed));
+    EXPECT_EQ(applied, 2u);
+    EXPECT_EQ(failed, 1u);
+
+    ASSERT_EQ(cap.events.size(), 2u) << "失败点不得触发 change 回调";
+    EXPECT_EQ(cap.events[0].point_id, ids[0]);
+    EXPECT_EQ(cap.events[1].point_id, ids[2]);
 }
