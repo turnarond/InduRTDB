@@ -223,11 +223,13 @@ sync:
   runtime/句柄再 attach；同一实例禁止并发 attach/接管。
 - **宿主只读查询句柄**：宿主可另用 `indurtdb_h_open()` 以同进程非 owner 身份 attach 同实例
   做只读查询（close 不 unlink）；该句柄**仅限只读**，写必须统一走 `rtdbd_embed_dispatch_write`，
-  否则会绕过 policy/epoch/change sink/写权威。
+  否则会绕过 policy/epoch/change sink/写权威。attach 时 `max_points` 须与本运行时一致、
+  `max_subscribers` 须为 `RTDBD_MAX_CLIENTS=128`（否则返回 `INDURTDB_ERR_ARG`）。
 - **与 YAML/delta 的边界**：YAML `points:` 与 delta 在 `start_prepared` 才施加，所以 prepare
   后的 `catalog_scan/validate` 看到的是启动前原始旧段；宿主使用程序化目录时不应在 YAML
-  `points:` 中声明同 ID 点。旧段 `max_points` 必须与本次配置完全一致：不一致时核心
-  `indurtdb_h_open` 拒绝 attach（issue #31 缺陷 B/#44 P2-2 fail-closed），`prepare` 返回
+  `points:` 中声明同 ID 点。旧段 `max_points` 与 `max_subscribers`（嵌入固定
+  `RTDBD_MAX_CLIENTS=128`）均必须与本次配置完全一致：不一致时核心 `indurtdb_h_open`
+  拒绝 attach（issue #31 缺陷 B/#44 P2-2 fail-closed），`prepare` 返回
   `RTDBD_EMBED_ERR_SHM` 并保留旧段。
 - **prepared 状态销毁**：`rtdbd_embed_destroy(rt)` 对既有旧段按 `keep_shm=true` 保段，
   对新创建段执行清理；`rtdbd_embed_stop(rt, keep_shm)` 也可用于 prepared 状态。
@@ -617,11 +619,14 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
 - **宿主数据面兼容**：`rtdbd_embed_change_t` 从 32B 扩展为 72B（前 32B 偏移不变），
   `RTDBD_EMBED_ABI_VERSION=2`；`rtdbd_embed_dispatch_write` 数值写额外触发 UDS/VSOA 订阅
   NOTIFY（与写入口共用 RBE 门控），STRING 写因线缆 NOTIFY 无 `value_str` 只触发 `change_fn`。
-- **目录/保段约束**：旧段 `max_points` 必须与本次配置完全一致；不一致时 attach 被
-  fail-closed 拒绝（`prepare` 返回 `RTDBD_EMBED_ERR_SHM` 且保留旧段，同时规避 issue #31
-  缺陷 B 的按小尺寸 mmap 越界风险）。
+- **目录/保段约束**：旧段 `max_points` 与 `max_subscribers` 必须与本次配置完全一致；
+  不一致时 attach 被 fail-closed 拒绝（`prepare` 返回 `RTDBD_EMBED_ERR_SHM` 且保留旧段，
+  同时规避 issue #31 缺陷 B 的按小尺寸 mmap 越界风险）。
   `prepare` 不加载 YAML `points:`/delta，`start_prepared` 才加载；宿主使用程序化点表时
   不要在 YAML `points:` 声明同 ID 点。
+- **同步规模与摘要（issue #31）**：`/sync/hello` 摘要与旧 `/sync/snapshot` 分页覆盖当前
+  `max_points` 内全部已注册命名点（不再截断 512）；`/sync/snapshot/full` 单轮应用上限为
+  512 页 × 512 点 = 262,144 点，超过该容量的部署需分域或限制点表规模。
 - **常见失败**：
   - `RTDBD_EMBED_ERR_CONFIG`：检查 YAML 行号、policy 行号、peers 文件（含自地址/格式错误）、
     `sync:` 不支持键或 `sync.enabled=true` 在 OFF 构建；

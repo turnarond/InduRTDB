@@ -156,7 +156,7 @@ int write_via_rtdbd(const std::string& sock, uint32_t id, int32_t value, uint64_
 
 bool shm_read_int32(const std::string& instance, uint32_t id, int32_t* out)
 {
-    if (indurtdb_initialize(instance.c_str(), 64, 4) != 0) return false;
+    if (indurtdb_initialize(instance.c_str(), 64, 128) != 0) return false;
     int32_t v = 0;
     bool ok = (indurtdb_read_int32(id, &v) == 0);
     if (ok && out) *out = v;

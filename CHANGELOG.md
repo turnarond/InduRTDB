@@ -72,10 +72,17 @@ All notable changes to InduRTDB.
   `<sys/socket.h>`（SylixOS 下 `AF_INET/inet_pton` 需要），并把 supervisor 相关变量/
   `g_cli_logbuf` 在非 Linux 平台下正确收口，消除 `-Werror` 未使用变量/函数错误；
   SylixOS aarch64 与 arm32（VSOA=ON）交叉编译 `rtdbd_embed`/`rtdbd` 零警告通过。
-- **attach 容量一致性 fail-closed（issue #44 复核整改）**：`irt_shm_init` attach 既有段时
-  要求请求 `max_points` 与段头记录严格相等（原为“请求更小可挂载”），不一致返回
-  `IRT_SHM_ERR_ARG` 并保留旧段；`indurtdb_h_open` 对应返回 `INDURTDB_ERR_ARG`。避免按小尺寸
-  mmap 却按段头偏移访问索引（issue #31 缺陷 B 缓解），并保证嵌入目录扫描不静默隐藏旧点。
+- **attach 容量一致性 fail-closed（issue #31 缺陷 B / #44 复核整改）**：`irt_shm_init` attach
+  既有段时要求请求 `max_points` 与 `max_subscribers` 均与段头记录严格相等，不一致返回
+  `IRT_SHM_ERR_ARG` 并保留旧段；`indurtdb_h_open` 对应返回 `INDURTDB_ERR_ARG`。
+  `irt_index_bind` 桶数改以段头 `max_points` 为单一真源；避免按小尺寸 mmap 却按段头偏移访问
+  索引（越界/静默隐藏旧点）。
+- **同步摘要/旧快照全量覆盖（issue #31 缺陷 A）**：`rtdbd_digest` 新增流式增量上下文 API
+  （`init/update/finalize`，与批量 `compute` 结果逐字节一致）；`/sync/hello` 的
+  `struct_hash/value_digest/n_points` 改为流式遍历当前容量内全部已注册命名点（不再截断
+  512）；旧分页端点 `/sync/snapshot` 复用命名点 id 缓存按全部命名点分页（≤512 点/页，
+  `total_pages` 全量计算）；`/sync/delta` 扫描上限同口径回退。`/sync/snapshot/full` 的
+  262,144 点应用上限保持不变。
 - **issue #42 独立评审整改（P1/P2）**：`indurtdb_h_detach()` 增加 fork/owner_pid 保护
   （子进程/非 owner 不改写存活父进程段头）；`--sync-self-addr` 在 supervisor 分支前校验，
   YAML `sync.self_addr` 非法按配置错误(2)处理，避免 worker 无限 respawn；嵌入 `vsoa_bind`

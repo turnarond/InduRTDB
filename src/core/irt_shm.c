@@ -124,11 +124,11 @@ int irt_shm_init(irt_shm_t* s, const char* instance_id,
             memset(s, 0, sizeof(*s));
             return IRT_SHM_ERR_VERSION;
         }
-        /* max_points 必须与段头完全相等：请求更大会越界；请求更小会按更小尺寸
-         * mmap 却按段头偏移访问索引（issue #31 缺陷 B），且旧段更大容量的点会被
-         * 目录枚举/列表静默隐藏（issue #44 P2-2）。不一致一律 fail-closed。 */
+        /* max_points 与 max_subscribers 均必须与段头完全相等（issue #31 缺陷 B）：
+         * 请求更大会越界；请求更小会按更小尺寸 mmap 却按段头偏移访问索引/订阅区，
+         * 且旧段更大容量的点会被静默隐藏。任一不一致一律 fail-closed 保留旧段。 */
         if (hdr->max_points     != max_points
-         || hdr->max_subscribers < max_subscribers) {
+         || hdr->max_subscribers != max_subscribers) {
             irt_shm_os_unmap(&s->os);
             memset(s, 0, sizeof(*s));
             return IRT_SHM_ERR_ARG;
