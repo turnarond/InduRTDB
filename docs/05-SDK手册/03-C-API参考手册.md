@@ -78,7 +78,7 @@ indurtdb_h_close(b);
 | `indurtdb_h_find_by_name_in` / `h_create_point_in` / `h_rename_point_in` / `h_delete_point_in` | `—`（v3.9 新增，无 v1 对应） | 索引/CRUD·分区限定（v3.9） |
 | `indurtdb_h_set_partition` | `—`（v3.9 新增，无 v1 对应） | 分区默认值（v3.9） |
 
-> v2 句柄函数同样支持 `indurtdb_cfg_t { max_points, max_subscribers }`（`indurtdb_h_open` 第三参）。多实例下 `g_default` 与 `h_open` 创建的句柄互不干扰。
+> v2 句柄函数同样支持 `indurtdb_cfg_t { max_points, max_subscribers }`（`indurtdb_h_open` 第三参）。多实例下 `g_default` 与 `h_open` 创建的句柄互不干扰。附加既有段时两个容量字段均须与段头严格一致（否则 `indurtdb_h_open` 返回 `INDURTDB_ERR_ARG`，保留旧段）。
 
 #### 分区（partition）语义（v3.9 新增）
 
@@ -173,6 +173,9 @@ int indurtdb_initialize(const char* instance_id,
 **返回值**: 0 成功, -1 失败 (调用 `indurtdb_get_last_error()` 获取详情)。
 
 首个调用的进程成为 owner 并初始化共享内存段。后续进程通过相同 instance_id 附加到已有段。
+附加既有段时 `max_points` 与 `max_subscribers` 必须与创建时**完全一致**；任一不一致会
+fail-closed 拒绝 attach（`indurtdb_initialize` 返回 -1，`indurtdb_h_open` 返回
+`INDURTDB_ERR_ARG`），既有段保持不变，不会按较小请求尺寸重映射或越界访问索引区。
 
 ### indurtdb_shutdown
 
@@ -949,6 +952,12 @@ tok-plc-1   0 0 plc-line-1   plc
 | 正常 | 加载为初始成员表；后续 `SET_PEERS` / `/sync/peers/set` 整组覆盖，不回写文件 |
 
 > 该能力**不依赖 VSOA**：`--peers-file` 为纯 POSIX 长选项（option 值 1008），OFF / ON 构建同编同测。核心逻辑拆入 `rtdbd/src/cluster/rtdbd_peers_file.c`（纯文件解析，无 fd/socket/VSOA 耦合），由 `rtdbd.c` 在 getopt 解析后、fail-fast 前调用。
+
+**同步规模与摘要（v3.12.1，issue #31）**：`/sync/hello` 的 `struct_hash/value_digest/n_points`
+覆盖当前 `max_points` 容量内全部已注册命名点（不再截断 512）；旧分页端点 `/sync/snapshot`
+同样按全部命名点计算 `total_pages` 并分页（每页 ≤512 点）。全量拉取端点
+`/sync/snapshot/full` 的接收端应用上限仍为 512 页 × 512 点 = **262,144 点**（超此规模的
+部署需按 <262,144 点容量规划或分域部署）。
 
 ## 完整示例
 

@@ -126,7 +126,7 @@ int connect_to(const std::string& sock)
  * 故先 attach（解除原 owner 的遗留映射），再由 shm_unlink 直接删除段文件。 */
 void drop_segment(const char* instance)
 {
-    if (indurtdb_initialize(instance, 64, 4) == 0) {
+    if (indurtdb_initialize(instance, 64, 128) == 0) {
         char name[128];
         snprintf(name, sizeof(name), "/indurtdb_%s", instance);
         indurtdb_detach();          /* 解除映射且不 unlink */
@@ -504,7 +504,7 @@ TEST(RtdbdConfig, Exit2PreservesSegment)
     ASSERT_EQ(code, 2) << err;
 
     /* 段应仍在：attach 后能读到 magic */
-    EXPECT_EQ(indurtdb_initialize("cfg_preserve", 64, 4), 0)
+    EXPECT_EQ(indurtdb_initialize("cfg_preserve", 64, 128), 0)
         << "segment must survive a fail-fast exit";
     EXPECT_EQ(indurtdb_self_check(), INDURTDB_HEALTH_OK);
     indurtdb_detach();

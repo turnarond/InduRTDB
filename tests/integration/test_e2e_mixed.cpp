@@ -334,7 +334,7 @@ TEST(E2E, DriverWriteVisibleToControl)
     ASSERT_TRUE(p.start("drv", policy_for_self()));
 
     /* 控制面先 attach 共享内存（非 owner，只读） */
-    ASSERT_EQ(indurtdb_initialize(p.instance.c_str(), 64, 8), 0);
+    ASSERT_EQ(indurtdb_initialize(p.instance.c_str(), 64, 128), 0);
 
     ASSERT_TRUE(run_driver_child(p.sock, 7, 42, 0)) << "驱动进程写入应成功";
     int32_t v = 0;
@@ -397,7 +397,7 @@ TEST(E2E, ReplayAfterRestartKeepsSourceTs)
     EXPECT_EQ(flushed, 3) << "队列中的 3 条应在恢复后全部提交";
     irtcli_close(&c);
 
-    ASSERT_EQ(indurtdb_initialize(p.instance.c_str(), 64, 8), 0);
+    ASSERT_EQ(indurtdb_initialize(p.instance.c_str(), 64, 128), 0);
     const uint32_t ids[3]   = {3, 4, 5};
     const int32_t  vals[3]  = {10, 20, 30};
     for (int i = 0; i < 3; ++i) {
@@ -496,7 +496,7 @@ TEST(E2E, FindByNameAndMetaThroughDaemon)
     irtcli_close(&c);
 
     /* 控制面直读共享内存：应看到 daemon 写入的同一份元数据（写权威语义） */
-    ASSERT_EQ(indurtdb_initialize(p.instance.c_str(), 64, 8), 0);
+    ASSERT_EQ(indurtdb_initialize(p.instance.c_str(), 64, 128), 0);
     indurtdb_meta_t ctrl;
     memset(&ctrl, 0, sizeof(ctrl));
     ASSERT_EQ(indurtdb_get_meta(10, &ctrl), 0);

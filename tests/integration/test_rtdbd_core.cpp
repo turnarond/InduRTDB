@@ -351,7 +351,7 @@ TEST(RtdbdCore, WriteCarriesSourceTimestamp)
     close(fd);
 
     /* 从共享内存侧读取，确认采集时刻已落地 */
-    ASSERT_EQ(indurtdb_initialize(p.instance.c_str(), 64, 4), 0);
+    ASSERT_EQ(indurtdb_initialize(p.instance.c_str(), 64, 128), 0);
     indurtdb_point_t pt;
     ASSERT_EQ(indurtdb_read_point(5, &pt), 0);
     EXPECT_EQ(pt.source_timestamp_ns, 1700000000123456789ull);

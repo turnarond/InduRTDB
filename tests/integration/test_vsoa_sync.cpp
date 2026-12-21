@@ -33,9 +33,9 @@ namespace {
 struct RpcRes {
     bool done = false;
     uint8_t status = 0;
-    char param[4096] = {0};
+    alignas(8) char param[4096] = {0};
     size_t param_len = 0;
-    uint8_t data[66000] = {0};
+    alignas(128) uint8_t data[66000] = {0};
     size_t data_len = 0;
 };
 
@@ -242,6 +242,31 @@ TEST(VsoaSync, HelloSnapshotDeltaWaitAndGate)
         EXPECT_EQ(r.status, (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_DENIED));
         vsoa_client_close(admin);
     }
+    // 6) issue #31 复核：页间删除点后旧 /sync/snapshot（kind1）不得返回空名槽。
+    {
+        rtdbd_sync_snapshot_req_t rq{};
+        rq.page_index = 1; rq.page_size = 2;
+        RpcRes before;
+        ASSERT_TRUE(call_rpc(c, "/indurtdb/v1/sync/snapshot", &rq, sizeof(rq), &before));
+        ASSERT_EQ(before.status, 0x80);
+        rtdbd_sync_snapshot_resp_t hb;
+        memcpy(&hb, before.param, sizeof(hb));
+        EXPECT_EQ(hb.total_pages, 2u);
+        EXPECT_EQ(hb.n_points, 1u);
+        EXPECT_EQ(before.data_len, sizeof(indurtdb_point_t));
+        const indurtdb_point_t *pb = (const indurtdb_point_t *)before.data;
+        EXPECT_STREQ(pb[0].name, "p5");
+
+        ASSERT_EQ(indurtdb_h_delete_point(h, 5u), 0);
+        RpcRes after;
+        ASSERT_TRUE(call_rpc(c, "/indurtdb/v1/sync/snapshot", &rq, sizeof(rq), &after));
+        ASSERT_EQ(after.status, 0x80);
+        rtdbd_sync_snapshot_resp_t ha;
+        memcpy(&ha, after.param, sizeof(ha));
+        EXPECT_EQ(ha.total_pages, 2u);
+        EXPECT_EQ(ha.n_points, 0u);
+        EXPECT_EQ(after.data_len, 0u);
+    }
 
     vsoa_client_close(c);
     kill(pid, SIGTERM);
@@ -293,6 +318,81 @@ static void RunLargeSourceCase(uint32_t server_max_points)
         rtdbd_sync_snapshot_req_t rq{}; rq.page_index = page; rq.page_size = kCap;
         return call_rpc(c, "/indurtdb/v1/sync/snapshot/full", &rq, sizeof(rq), r);
     };
+    /* issue #31 缺陷 A：/sync/hello 摘要覆盖全部命名点（不得截断 512）；
+     * 写入 id > 100000 的点必须改变 value_digest 而结构摘要不变。 */
+    {
+        rtdbd_sync_hello_req_t hq{};
+        hq.epoch = 1u;
+        strcpy(hq.node_id, "peer-node");
+        RpcRes h1;
+        ASSERT_TRUE(call_rpc(c, "/indurtdb/v1/sync/hello", &hq, sizeof(hq), &h1));
+        ASSERT_EQ(h1.status, 0x80);
+        ASSERT_EQ(h1.data_len, sizeof(rtdbd_sync_hello_resp_t));
+        rtdbd_sync_hello_resp_t hr1;
+        memcpy(&hr1, h1.data, sizeof(hr1));
+        EXPECT_EQ(hr1.n_points, kTotal);
+        ASSERT_EQ(indurtdb_h_write_int32(h, 200000u, 12345), 0);
+        RpcRes h2;
+        ASSERT_TRUE(call_rpc(c, "/indurtdb/v1/sync/hello", &hq, sizeof(hq), &h2));
+        ASSERT_EQ(h2.status, 0x80);
+        rtdbd_sync_hello_resp_t hr2;
+        memcpy(&hr2, h2.data, sizeof(hr2));
+        EXPECT_EQ(hr2.n_points, kTotal);
+        EXPECT_EQ(hr2.struct_hash, hr1.struct_hash);
+        EXPECT_NE(hr2.value_digest, hr1.value_digest);
+    }
+    /* issue #31 缺陷 A：旧 /sync/snapshot（kind1）按全量命名点分页（≤512 点/页）。 */
+    {
+        auto fetch_legacy = [&](uint32_t page, RpcRes *r) {
+            rtdbd_sync_snapshot_req_t rq{};
+            rq.page_index = page; rq.page_size = kCap;
+            return call_rpc(c, "/indurtdb/v1/sync/snapshot", &rq, sizeof(rq), r);
+        };
+        RpcRes l0;
+        ASSERT_TRUE(fetch_legacy(0, &l0));
+        ASSERT_EQ(l0.status, 0x80);
+        ASSERT_GE(l0.param_len, sizeof(rtdbd_sync_snapshot_resp_t));
+        rtdbd_sync_snapshot_resp_t lh0;
+        memcpy(&lh0, l0.param, sizeof(lh0));
+        EXPECT_EQ(lh0.total_pages, kPages);
+        EXPECT_EQ(lh0.n_points, kCap);
+        EXPECT_EQ(l0.data_len, (size_t)kCap * sizeof(indurtdb_point_t));
+        const indurtdb_point_t *lp0 = (const indurtdb_point_t *)l0.data;
+        EXPECT_STREQ(lp0[0].name, "big/0");
+        EXPECT_STREQ(lp0[kCap - 1u].name, "big/511");
+
+        RpcRes l195;
+        ASSERT_TRUE(fetch_legacy(195u, &l195));
+        ASSERT_EQ(l195.status, 0x80);
+        ASSERT_GE(l195.param_len, sizeof(rtdbd_sync_snapshot_resp_t));
+        rtdbd_sync_snapshot_resp_t lh195;
+        memcpy(&lh195, l195.param, sizeof(lh195));
+        EXPECT_EQ(lh195.total_pages, kPages);
+        EXPECT_EQ(lh195.n_points, kCap);
+        const indurtdb_point_t *lp195 = (const indurtdb_point_t *)l195.data;
+        EXPECT_STREQ(lp195[0].name, "big/99840");
+        EXPECT_STREQ(lp195[100000u - 195u * kCap].name, "big/100000");
+        EXPECT_STREQ(lp195[kCap - 1u].name, "big/100351");
+
+        RpcRes llast;
+        ASSERT_TRUE(fetch_legacy(kPages - 1u, &llast));
+        ASSERT_EQ(llast.status, 0x80);
+        rtdbd_sync_snapshot_resp_t lhlast;
+        memcpy(&lhlast, llast.param, sizeof(lhlast));
+        EXPECT_EQ(lhlast.total_pages, kPages);
+        EXPECT_EQ(lhlast.n_points, kTotal - (kPages - 1u) * kCap);
+        const indurtdb_point_t *lplast = (const indurtdb_point_t *)llast.data;
+        EXPECT_STREQ(lplast[0].name, "big/219648");
+        EXPECT_STREQ(lplast[lhlast.n_points - 1u].name, "big/219979");
+
+        RpcRes loob;
+        ASSERT_TRUE(fetch_legacy(kPages, &loob));
+        ASSERT_EQ(loob.status, 0x80);
+        rtdbd_sync_snapshot_resp_t lhoob;
+        memcpy(&lhoob, loob.param, sizeof(lhoob));
+        EXPECT_EQ(lhoob.n_points, 0u);
+        EXPECT_EQ(loob.data_len, 0u);
+    }
     RpcRes r0;
     ASSERT_TRUE(fetch(0, &r0));
     ASSERT_EQ(r0.status, 0x80);

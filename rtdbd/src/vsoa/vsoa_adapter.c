@@ -608,24 +608,58 @@ static bool sync_gate_allowed(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
     return true;
 }
 
-/* 本机 digest：枚举已注册点 → S1 rtdbd_digest_compute（复用 S1 纯函数）。 */
+/* issue #31：同步扫描容量口径。生产注入 max_points；测试/未注入时采用与
+ * /sync/snapshot/full 相同的 512×512 上界，避免静默截断到 512。 */
+static uint32_t sync_scan_max_points(const rtdbd_vsoa_adapter_t *a)
+{
+    if (a && a->readonly_max_points) return a->readonly_max_points;
+    return RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS;
+}
+
+/* issue #31：命名点 id 缓存（/sync/snapshot 与 /sync/snapshot/full 共用）。
+ * page 0 或缓存未建/扩容时重建；按 pid 升序记录已注册命名点 id。
+ * 返回 false 表示内存分配失败（调用方回 INTERNAL）。 */
+static bool adapter_snap_ids_ensure(rtdbd_vsoa_adapter_t *a, uint32_t maxp,
+                                    bool force_rebuild)
+{
+    if (!a->snap_ids || a->snap_ids_cap < maxp) {
+        uint32_t *ids = (uint32_t *)realloc(a->snap_ids, (size_t)maxp * sizeof(uint32_t));
+        if (!ids) return false;
+        a->snap_ids = ids;
+        a->snap_ids_cap = maxp;
+        a->snap_ids_valid = false;
+    }
+    if (force_rebuild || !a->snap_ids_valid) {
+        uint32_t n = 0u;
+        for (uint32_t pid = 0; pid < maxp; ++pid) {
+            indurtdb_point_t pt;
+            if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
+            if (pt.name[0] == '\0') continue;
+            a->snap_ids[n++] = pid;
+        }
+        a->snap_ids_n = n;
+        a->snap_ids_valid = true;
+    }
+    return true;
+}
+
+/* 本机 digest：流式遍历全部已注册命名点（issue #31，不截断 512）→ 增量 S1 摘要。 */
 static void sync_local_digest(rtdbd_vsoa_adapter_t *a, uint64_t *sh, uint64_t *vd,
                               uint32_t *np)
 {
     *sh = 0u; *vd = 0u; *np = 0u;
     if (!a->handle) return;
-    static indurtdb_point_t pts[512];
-    uint32_t n = 0u;
-    uint32_t maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
-    if (maxp > 512u) maxp = 512u;
-    for (uint32_t id = 0; id < maxp && n < 512u; ++id) {
+    rtdbd_digest_ctx_t ctx;
+    rtdbd_digest_init(&ctx);
+    const uint32_t maxp = sync_scan_max_points(a);
+    for (uint32_t id = 0; id < maxp; ++id) {
         indurtdb_point_t pt;
         if (indurtdb_h_read_point(a->handle, id, &pt) != 0) continue;
         if (pt.name[0] == '\0') continue;
-        pts[n++] = pt;
+        rtdbd_digest_update(&ctx, &pt);
     }
     rtdbd_digest_t d;
-    if (rtdbd_digest_compute(pts, n, &d)) {
+    if (rtdbd_digest_finalize(&ctx, &d)) {
         *sh = d.struct_hash; *vd = d.value_digest; *np = d.n_points;
     }
 }
@@ -715,48 +749,43 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
             (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
         return;
     }
-    if (kind == 1) { /* /sync/snapshot：header→param、点位数组→data */
+    if (kind == 1) { /* /sync/snapshot：header→param、点位数组→data（全量分页，issue #31） */
         rtdbd_sync_snapshot_req_t rq;
         memcpy(&rq, req, sizeof(rq));
         uint32_t cap = rtdbd_sync_page_capacity(rq.page_size);
-        uint32_t n_all = 0u;
-        /* 计算总点数（枚举已注册点；total_pages 漂移留 S3 seqlock） */
-        {
-            rtdbd_digest_t dummy;
-            static indurtdb_point_t pts[512];
-            uint32_t n = 0u, maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
-            if (maxp > 512u) maxp = 512u;
-            for (uint32_t pid = 0; pid < maxp && n < 512u; ++pid) {
-                indurtdb_point_t pt;
-                if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
-                if (pt.name[0] == '\0') continue;
-                pts[n++] = pt;
-            }
-            (void)rtdbd_digest_compute(pts, n, &dummy);
-            n_all = n;
+        const uint32_t maxp = sync_scan_max_points(a);
+        if (!adapter_snap_ids_ensure(a, maxp, rq.page_index == 0u)) {
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
+            return;
         }
+        uint32_t n_all = a->snap_ids_n;
         rtdbd_sync_snapshot_resp_t hp;
         memset(&hp, 0, sizeof(hp));
         hp.page_index = rq.page_index;
         hp.total_pages = rtdbd_sync_page_count(n_all, cap);
-        uint32_t start = rq.page_index * cap;
-        uint32_t n = (start < n_all && cap > 0u) ? (n_all - start < cap ? n_all - start : cap) : 0u;
-        hp.n_points = n;
-        out.param = (char *)a->resp; out.param_len = sizeof(hp);
-        memcpy(a->resp, &hp, sizeof(hp));
+        const uint64_t start64 = (uint64_t)rq.page_index * (uint64_t)cap;
+        uint32_t n = 0u;
+        if (cap > 0u && start64 < n_all) {
+            const uint32_t remain = n_all - (uint32_t)start64;
+            n = remain < cap ? remain : cap;
+        }
+        static indurtdb_point_t pts[RTDBD_SYNC_APPLY_MAX_POINTS];
+        uint32_t k = 0u;
         if (n > 0u) {
-            static indurtdb_point_t pts[512];
-            uint32_t k = 0u, maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
-            if (maxp > 512u) maxp = 512u;
-            for (uint32_t pid = 0; pid < maxp && k < 512u; ++pid) {
+            for (uint32_t i = 0u; i < n; ++i) {
+                const uint32_t pid = a->snap_ids[(uint32_t)start64 + i];
                 indurtdb_point_t pt;
                 if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
-                if (pt.name[0] == '\0') continue;
-                if (pid < start) continue;
-                if (k >= n) break;
+                if (pt.name[0] == '\0') continue; /* 页间删除的点：不返回空名槽 */
                 pts[k++] = pt;
             }
-            out.data = (uint8_t *)pts; out.data_len = (size_t)n * sizeof(indurtdb_point_t);
+        }
+        hp.n_points = k;
+        out.param = (char *)a->resp; out.param_len = sizeof(hp);
+        memcpy(a->resp, &hp, sizeof(hp));
+        if (k > 0u) {
+            out.data = (uint8_t *)pts; out.data_len = (size_t)k * sizeof(indurtdb_point_t);
         }
         (void)vsoa_server_cli_reply(server, id,
             (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
@@ -767,35 +796,20 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         memcpy(&rq, req, sizeof(rq));
         uint32_t cap = rtdbd_sync_page_capacity(rq.page_size);
         /* m580cn patch (fix/snapshot-over-100k, f9c8e64/d6602af)：page-0 id 缓存 + 按页只读，
-         * 全量快照 >10 万点；上游合并后清理。 */
-        uint32_t maxp = a->readonly_max_points
-            ? a->readonly_max_points
-            : (RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS);
-        /* 命名点 id 缓存：page 0（或缓存未建/容量不足）重建；后续页只读本页点。 */
-        if (!a->snap_ids || a->snap_ids_cap < maxp) {
-            uint32_t *ids = (uint32_t *)realloc(a->snap_ids, (size_t)maxp * sizeof(uint32_t));
-            if (!ids) {
-                (void)vsoa_server_cli_reply(server, id,
-                    (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
-                return;
-            }
-            a->snap_ids = ids; a->snap_ids_cap = maxp; a->snap_ids_valid = false;
-        }
-        if (rq.page_index == 0u || !a->snap_ids_valid) {
-            uint32_t n = 0u;
-            for (uint32_t pid = 0; pid < maxp; ++pid) {
-                indurtdb_point_t pt;
-                if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
-                if (pt.name[0] == '\0') continue;
-                a->snap_ids[n++] = pid;
-            }
-            a->snap_ids_n = n;
-            a->snap_ids_valid = true;
+         * 全量快照 >10 万点；上游合并后清理。issue #31：与旧 /sync/snapshot 共用缓存 helper。 */
+        const uint32_t maxp = sync_scan_max_points(a);
+        if (!adapter_snap_ids_ensure(a, maxp, rq.page_index == 0u)) {
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
+            return;
         }
         uint32_t total_pages = rtdbd_sync_page_count(a->snap_ids_n, cap);
-        uint32_t start = rq.page_index * cap;
-        uint32_t n_req = (start < a->snap_ids_n && cap > 0u)
-            ? (a->snap_ids_n - start < cap ? a->snap_ids_n - start : cap) : 0u;
+        const uint64_t start64 = (uint64_t)rq.page_index * (uint64_t)cap;
+        uint32_t n_req = 0u;
+        if (cap > 0u && start64 < a->snap_ids_n) {
+            const uint32_t remain = a->snap_ids_n - (uint32_t)start64;
+            n_req = remain < cap ? remain : cap;
+        }
         static indurtdb_point_t page_pts[RTDBD_SYNC_APPLY_MAX_POINTS];
         uint32_t k = 0u;
         rtdbd_sync_snapshot_apply_hdr_t hp;
@@ -814,13 +828,15 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         const char *ln = sync_local_node_id(a, s);
         if (ln) { size_t lk = strlen(ln); if (lk >= sizeof(hp.node_id)) lk = sizeof(hp.node_id) - 1u;
                   memcpy(hp.node_id, ln, lk); }
-        /* 逐点读成功才计入（结构变化导致缓存 id 失效时不错位、不越界）。 */
-        uint32_t *ids_out = (uint32_t *)(a->resp + sizeof(hp));
+        /* 逐点读成功且仍为命名点才计入（页间删除/结构变化时不错位、不越界、不返回空名槽）。
+         * 用 memcpy 写 param 尾部 ids，避免非 4 字节对齐强转（UBSan）。 */
+        uint8_t *ids_out = a->resp + sizeof(hp);
         for (uint32_t i = 0; i < n_req; ++i) {
-            uint32_t pid = a->snap_ids[start + i];
+            uint32_t pid = a->snap_ids[(uint32_t)start64 + i];
             indurtdb_point_t pt;
             if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
-            ids_out[k] = pid;
+            if (pt.name[0] == '\0') continue;
+            memcpy(ids_out + (size_t)k * sizeof(uint32_t), &pid, sizeof(pid));
             page_pts[k] = pt;
             ++k;
         }
@@ -855,7 +871,7 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         static rtdbd_sync_delta_rec_t recs[64];
         uint64_t applied = rq.from_offset;
         bool more = false;
-        uint32_t maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
+        const uint32_t maxp = sync_scan_max_points(a);
         uint32_t n = rtdbd_sync_delta_scan(a->handle, maxp, rq.from_offset, rq.max_records,
                                            rtdbd_epoch_current(), sync_local_node_id(a, s),
                                            0u, recs, 64u, &applied, &more);

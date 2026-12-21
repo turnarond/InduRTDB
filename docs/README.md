@@ -1,5 +1,7 @@
 # InduRTDB 文档总览
 
+> **2026-12-21 issue #31：同步规模上限与段容量契约修复**：变更卡 [`v3.12.1-同步规模与段容量契约修复`](./02-需求文档/changes/v3.12.1-同步规模与段容量契约修复.md)（[`独立复核`](./03-设计文档/reviews/v3.12.1-同步规模与段容量契约修复-独立复核.md)）；`rtdbd_digest` 新增流式增量摘要 API，`/sync/hello` 摘要与旧 `/sync/snapshot` 分页覆盖全部已注册命名点（去 512 截断），`/sync/snapshot/full` 维持 262,144 点应用上限；`irt_shm` attach 要求 `max_points` 与 `max_subscribers` 均严格匹配段头（fail-closed 保留旧段），`irt_index_bind` 以段头容量为准；不改 SHM 布局/段版本/API 计数 118/UDS-VSOA 协议。
+
 > **2026-12-19 issue #44：rtdbd_embed 宿主数据面 API**：变更卡 [`v3.12.1-rtdbd_embed宿主数据面API`](./02-需求文档/changes/v3.12.1-rtdbd_embed宿主数据面API.md)；新增 prepare/start_prepared 两阶段生命周期、dispatch 写/读/列/元数据/查名、程序化目录 scan/validate/register（预启动旧段全量校验/零副作用注册）、跨线程 wakeup、`RTDBD_EMBED_ABI_VERSION=2`/能力位、change 事件 v2（string/source）；核心 API 计数仍 118；指南见 [`05-SDK手册/06-rtdbd嵌入式运行时指南`](./05-SDK手册/06-rtdbd嵌入式运行时指南.md)。
 
 > **2026-12-19 issue #42：rtdbd 可嵌入运行时**：变更卡 [`v3.12.1-rtdbd可嵌入运行时`](./02-需求文档/changes/v3.12.1-rtdbd可嵌入运行时.md)（[`独立复核`](./03-设计文档/reviews/v3.12.1-rtdbd可嵌入运行时-独立复核.md)）；保留独立 `rtdbd` 进程并新增可链接静态库 `rtdbd_embed`（`<rtdbd/rtdbd_embed.h>`，安装导出 `InduRTDB::rtdbd_embed`），公开 v2 保段 API `indurtdb_h_detach()`（API 118 = 62 + 56）；`sync:` YAML 段支持子集并 fail-fast，`normalize_source_ts_ns`/变更 sink/日志 sink 可注入；指南见 [`05-SDK手册/06-rtdbd嵌入式运行时指南`](./05-SDK手册/06-rtdbd嵌入式运行时指南.md)。

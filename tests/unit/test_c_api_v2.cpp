@@ -530,4 +530,51 @@ TEST_F(ApiV2Test, NonOwnerDetachKeepsOwnerSegment) {
     if (fd >= 0) close(fd);
 }
 
+/* issue #31 缺陷 B：容量不一致 attach 必须 fail-closed（不越界、保留旧段），
+ * 仅完全一致容量可重新 attach 并按名查找/读回。 */
+TEST_F(ApiV2Test, AttachRejectsCapacityMismatchAndKeepsSegment) {
+    std::string name = uniq("capmis");
+    indurtdb_cfg_t cfg{};
+    cfg.max_points = 1024;
+    cfg.max_subscribers = 8;
+
+    indurtdb_t* owner = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&owner, name.c_str(), &cfg), 0);
+    ASSERT_EQ(indurtdb_h_create_point(owner, 0, "p0", INDURTDB_TYPE_INT32,
+                                      INDURTDB_ACCESS_READ_WRITE), 0);
+    ASSERT_EQ(indurtdb_h_write_int32(owner, 0, 123), 0);
+
+    indurtdb_t* bad = nullptr;
+    indurtdb_cfg_t small = cfg;
+    small.max_points = 64;
+    EXPECT_EQ(indurtdb_h_open(&bad, name.c_str(), &small), INDURTDB_ERR_ARG);
+    EXPECT_EQ(bad, nullptr);
+    bad = nullptr;
+    indurtdb_cfg_t subsmall = cfg;
+    subsmall.max_subscribers = 4;
+    EXPECT_EQ(indurtdb_h_open(&bad, name.c_str(), &subsmall), INDURTDB_ERR_ARG);
+    EXPECT_EQ(bad, nullptr);
+    bad = nullptr;
+    indurtdb_cfg_t subbig = cfg;
+    subbig.max_subscribers = 16;
+    EXPECT_EQ(indurtdb_h_open(&bad, name.c_str(), &subbig), INDURTDB_ERR_ARG);
+    EXPECT_EQ(bad, nullptr);
+
+    /* 旧段仍完整可用；同容量 attach 正常按名查找/读回 */
+    indurtdb_t* att = nullptr;
+    ASSERT_EQ(indurtdb_h_open(&att, name.c_str(), &cfg), 0);
+    uint32_t id = 999;
+    ASSERT_EQ(indurtdb_h_find_by_name_in(att, 0, "p0", &id), 0);
+    EXPECT_EQ(id, 0u);
+    int32_t v = 0;
+    ASSERT_EQ(indurtdb_h_read_int32(att, 0, &v), 0);
+    EXPECT_EQ(v, 123);
+    indurtdb_h_close(att);
+    indurtdb_h_close(owner);
+
+    int fd = shm_open(("/indurtdb_" + name).c_str(), O_RDONLY, 0);
+    EXPECT_EQ(fd, -1);
+    if (fd >= 0) close(fd);
+}
+
 }  // namespace
