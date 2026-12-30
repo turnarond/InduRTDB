@@ -225,6 +225,7 @@ struct PointMeta {
     double eur_max = 0.0;
     float deadband = 0.0f;
     uint32_t flags = 0;
+    uint32_t timeout_ms = 0; /* 仅 flags 含 TIMEOUT 时有效（须 >0） */
 };
 
 /** 点位定义（目录条目 + 可选元数据/启动初值）。 */

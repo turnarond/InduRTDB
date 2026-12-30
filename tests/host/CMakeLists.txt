@@ -23,3 +23,11 @@ target_link_libraries(test_host_consumer_link PRIVATE InduRTDB::rtdbd_host)
 set_target_properties(test_host_consumer_link PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME test_host_consumer_link COMMAND test_host_consumer_link)
+
+add_executable(test_host_fake_runtime test_host_fake_runtime.cpp)
+target_link_libraries(test_host_fake_runtime PRIVATE
+    rtdbd_host
+    GTest::gtest GTest::gtest_main)
+set_target_properties(test_host_fake_runtime PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME test_host_fake_runtime COMMAND test_host_fake_runtime)

@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -101,6 +102,7 @@ private:
     RuntimeConfig config_;
     std::vector<PointDef> catalog_;
     std::map<std::string, Entry, BytewiseNameLess> points_;
+    std::set<uint32_t> new_ids_;
     bool prepared_ = false;
     bool started_ = false;
     bool ready_injected_ = true;

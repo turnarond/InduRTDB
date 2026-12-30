@@ -145,9 +145,37 @@ bool FakeRuntime::ValidateDefsLocked(const std::vector<PointDef> &defs,
             return false;
         }
         batch_ids.insert(d.id);
-        if (d.has_meta && (d.meta.flags & ~kAllowedMetaFlags) != 0u) {
-            SetError(error, "invalid meta flags for: " + d.name);
+        if (d.has_initial && d.access != PointAccess::ReadWrite) {
+            SetError(error, "initial value requires ReadWrite access for: " + d.name);
             return false;
+        }
+        if (d.has_meta) {
+            if ((d.meta.flags & ~kAllowedMetaFlags) != 0u) {
+                SetError(error, "invalid meta flags for: " + d.name);
+                return false;
+            }
+            if ((d.meta.flags & INDURTDB_META_FLAG_EUR) != 0u &&
+                (!std::isfinite(d.meta.eur_min) ||
+                 !std::isfinite(d.meta.eur_max) ||
+                 !(d.meta.eur_min < d.meta.eur_max))) {
+                SetError(error, "invalid meta EUR range for: " + d.name);
+                return false;
+            }
+            if (!(d.meta.deadband >= 0.0f)) {
+                SetError(error, "negative meta deadband for: " + d.name);
+                return false;
+            }
+            if ((d.meta.flags & INDURTDB_META_FLAG_DEADBAND_PCT) != 0u &&
+                !(d.meta.deadband <= 100.0f)) {
+                SetError(error, "percent meta deadband out of range for: " + d.name);
+                return false;
+            }
+            const bool timeout_on =
+                (d.meta.flags & INDURTDB_META_FLAG_TIMEOUT) != 0u;
+            if (timeout_on != (d.meta.timeout_ms != 0u)) {
+                SetError(error, "meta timeout_ms/flags mismatch for: " + d.name);
+                return false;
+            }
         }
         if (d.has_initial) {
             if (d.initial_value.type != d.type ||
@@ -177,8 +205,8 @@ bool FakeRuntime::Prepare(const RuntimeConfig &config,
                           const std::vector<PointDef> &catalog,
                           std::string *error) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (started_) {
-        SetError(error, "fake runtime already started; stop before Prepare");
+    if (prepared_ || started_) {
+        SetError(error, "fake runtime already prepared/started; stop before Prepare");
         return false;
     }
     if (!ValidateDefsLocked(catalog, config.max_points, false, error)) {
@@ -187,6 +215,7 @@ bool FakeRuntime::Prepare(const RuntimeConfig &config,
     config_ = config;
     catalog_ = catalog;
     points_.clear();
+    new_ids_.clear();
     const int64_t now_ns = RealtimeNs();
     for (const auto &d : catalog_) {
         Entry e;
@@ -196,6 +225,7 @@ bool FakeRuntime::Prepare(const RuntimeConfig &config,
         e.timestamp_ns = now_ns;
         e.source_ts_ns = 0;
         points_.emplace(d.name, std::move(e));
+        new_ids_.insert(d.id);
     }
     prepared_ = true;
     lifecycle_.push_back("Prepare");
@@ -212,17 +242,18 @@ bool FakeRuntime::Start(std::string *error) {
         SetError(error, "fake runtime already started");
         return false;
     }
-    /* 全新启动：所有点均为新建点，应用 has_initial 初值（不触发变更通知）。 */
+    /* 全新启动：仅对新建点应用 has_initial 初值（不触发变更通知）。 */
     const int64_t now_ns = RealtimeNs();
     for (auto &kv : points_) {
         Entry &e = kv.second;
-        if (e.def.has_initial) {
+        if (e.def.has_initial && new_ids_.count(e.def.id) != 0u) {
             e.value = e.def.initial_value;
             e.quality = INDURTDB_QUALITY_MAKE(e.def.initial_quality, 0);
             e.timestamp_ns = now_ns;
             e.source_ts_ns = 0;
         }
     }
+    new_ids_.clear();
     started_ = true;
     lifecycle_.push_back("Start");
     return true;
@@ -416,7 +447,7 @@ WriteResponse FakeRuntime::Write(const std::vector<WriteItem> &writes,
 WriteResponse FakeRuntime::WriteLocalInit(const std::vector<WriteItem> &writes) {
     WriteResponse resp;
     std::lock_guard<std::mutex> lock(mu_);
-    if (!prepared_ || !ready_injected_ || storage_down_) {
+    if (!IsReadyLocked()) {
         resp.request_code = kCodeStorageNotReady;
         resp.message = "storage not ready";
         return resp;
@@ -549,6 +580,13 @@ bool FakeRuntime::AppendCatalog(const std::vector<PointDef> &defs,
         e.quality = INDURTDB_QUALITY_GOOD;
         e.timestamp_ns = now_ns;
         e.source_ts_ns = 0;
+        if (started_ && d.has_initial) {
+            /* 运行期追加：立即应用初值（不触发变更通知，与真实实现一致）。 */
+            e.value = d.initial_value;
+            e.quality = INDURTDB_QUALITY_MAKE(d.initial_quality, 0);
+        } else if (!started_) {
+            new_ids_.insert(d.id);
+        }
         points_.emplace(d.name, std::move(e));
         catalog_.push_back(d);
     }
@@ -570,6 +608,8 @@ bool FakeRuntime::Stop(StopMode mode, std::string *error) {
      * 实现决定是否保留持久化状态）。 */
     points_.clear();
     catalog_.clear();
+    new_ids_.clear();
+    sink_ = nullptr;
     prepared_ = false;
     started_ = false;
     return true;

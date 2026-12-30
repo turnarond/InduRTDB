@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <ctime>
@@ -32,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <new>
 #include <set>
 #include <sstream>
 #include <string>
@@ -109,6 +111,57 @@ PointValue DefaultCatalogValue(PointType type) {
     return PointValue::MakeInt32(0);
 }
 
+/* 元数据语义校验（镜像 indurtdb_validate_point_meta）：在注册/追加任何点之前
+ * fail-fast，保证非法元数据不会产生「目录已变异后 set_meta 才失败」的副作用。 */
+bool ValidatePointMetaHost(const PointMeta &meta, std::string *error) {
+    const uint32_t allowed_flags =
+        INDURTDB_META_FLAG_EUR | INDURTDB_META_FLAG_DEADBAND |
+        INDURTDB_META_FLAG_DEADBAND_PCT | INDURTDB_META_FLAG_TIMEOUT;
+    if ((meta.flags & ~allowed_flags) != 0u) {
+        SetError(error, "invalid meta flags");
+        return false;
+    }
+    if ((meta.flags & INDURTDB_META_FLAG_EUR) != 0u) {
+        if (!std::isfinite(meta.eur_min) || !std::isfinite(meta.eur_max) ||
+            !(meta.eur_min < meta.eur_max)) {
+            SetError(error, "invalid EUR range (require finite eur_min < eur_max)");
+            return false;
+        }
+    }
+    if (!(meta.deadband >= 0.0f)) {
+        SetError(error, "deadband must be non-negative");
+        return false;
+    }
+    if ((meta.flags & INDURTDB_META_FLAG_DEADBAND_PCT) != 0u &&
+        !(meta.deadband <= 100.0f)) {
+        SetError(error, "percent deadband must be in [0, 100]");
+        return false;
+    }
+    const bool timeout_on = (meta.flags & INDURTDB_META_FLAG_TIMEOUT) != 0u;
+    if (timeout_on && meta.timeout_ms == 0u) {
+        SetError(error, "timeout_ms must be > 0 when TIMEOUT flag is set");
+        return false;
+    }
+    if (!timeout_on && meta.timeout_ms != 0u) {
+        SetError(error, "timeout_ms must be 0 when TIMEOUT flag is not set");
+        return false;
+    }
+    return true;
+}
+
+/* PointMeta → 32B 线上/共享内存元数据负载（timeout_ms 小端写入 reserved[0..3]）。 */
+void FillMetaPayload(const PointMeta &meta, rtdbd_meta_payload_t *mp) {
+    std::memset(mp, 0, sizeof(*mp));
+    mp->eur_min = meta.eur_min;
+    mp->eur_max = meta.eur_max;
+    mp->deadband = meta.deadband;
+    mp->flags = meta.flags;
+    mp->reserved[0] = static_cast<uint8_t>(meta.timeout_ms & 0xFFu);
+    mp->reserved[1] = static_cast<uint8_t>((meta.timeout_ms >> 8) & 0xFFu);
+    mp->reserved[2] = static_cast<uint8_t>((meta.timeout_ms >> 16) & 0xFFu);
+    mp->reserved[3] = static_cast<uint8_t>((meta.timeout_ms >> 24) & 0xFFu);
+}
+
 /* 宿主点定义校验（在注册/追加前 fail-fast）。 */
 bool ValidatePointDefHost(const PointDef &d, std::string *error) {
     if (!IsValidPointName(d.name)) {
@@ -124,11 +177,11 @@ bool ValidatePointDefHost(const PointDef &d, std::string *error) {
         SetError(error, "invalid point access");
         return false;
     }
-    const uint32_t allowed_flags =
-        INDURTDB_META_FLAG_EUR | INDURTDB_META_FLAG_DEADBAND |
-        INDURTDB_META_FLAG_DEADBAND_PCT | INDURTDB_META_FLAG_TIMEOUT;
-    if (d.has_meta && (d.meta.flags & ~allowed_flags) != 0u) {
-        SetError(error, "invalid meta flags");
+    if (d.has_initial && d.access != PointAccess::ReadWrite) {
+        SetError(error, "initial value requires ReadWrite access");
+        return false;
+    }
+    if (d.has_meta && !ValidatePointMetaHost(d.meta, error)) {
         return false;
     }
     if (d.has_initial) {
@@ -687,13 +740,17 @@ struct EmbeddedRuntime::Impl {
                             SetError(err, failed_point.empty()
                                              ? "initial value write failed"
                                              : "initial value write failed: " + failed_point);
-                            /* fail-closed：保留旧段同时释放句柄，复位本地状态。 */
-                            (void)rtdbd_embed_stop(rt_, true);
+                            /* fail-closed：本次新建段（旧段无命名点）直接销毁，避免
+                             * 半初始化段留下后重试丢失初值；既有旧段保留，释放句柄
+                             * 并复位本地状态。（有效输入已在 Prepare 预检，正常
+                             * 不会走到此路径。） */
+                            (void)rtdbd_embed_stop(rt_, had_existing_points_);
                             rtdbd_embed_destroy(rt_);
                             rt_ = nullptr;
                             prepared_ = false;
                             started_ = false;
                             ready_.store(false);
+                            had_existing_points_ = false;
                             catalog_.clear();
                             id_to_name_.clear();
                             last_change_.clear();
@@ -1355,11 +1412,7 @@ private:
         for (const auto &d : accepted) {
             if (!d.has_meta) continue;
             rtdbd_meta_payload_t mp;
-            std::memset(&mp, 0, sizeof(mp));
-            mp.eur_min = d.meta.eur_min;
-            mp.eur_max = d.meta.eur_max;
-            mp.deadband = d.meta.deadband;
-            mp.flags = d.meta.flags;
+            FillMetaPayload(d.meta, &mp);
             const int mrc = rtdbd_embed_set_meta(rt_, d.id, &mp);
             if (mrc != RTDBD_EMBED_RESULT_OK) {
                 SetError(error, "rtdbd_embed_set_meta failed for '" + d.name +
@@ -1393,9 +1446,9 @@ private:
                 }
                 if (!ok) {
                     SetError(error, failed_point.empty()
-                                        ? "initial value write failed after catalog append"
+                                        ? "initial value write failed after catalog append (catalog may already include appended points)"
                                         : "initial value write failed after catalog append: " +
-                                              failed_point);
+                                              failed_point + " (catalog may already include appended points)");
                     return false;
                 }
             }
@@ -1527,6 +1580,7 @@ private:
                 id_to_name_.clear();
                 last_change_.clear();
                 new_ids_.clear();
+                had_existing_points_ = false;
                 {
                     std::lock_guard<std::mutex> lk(sink_mu_);
                     sink_ = nullptr;
@@ -1549,6 +1603,7 @@ private:
     bool DoPrepare(const RuntimeConfig &config,
                    const std::vector<PointDef> &catalog,
                    std::string *error) {
+        had_existing_points_ = false;
         std::vector<rtdbd_embed_point_def_t> defs;
         defs.reserve(catalog.size());
         std::map<std::string, PointDef, BytewiseLess> table;
@@ -1613,11 +1668,53 @@ private:
             return false;
         }
 
+        /* 元数据应用（带旧值回滚）：只处理 only_ids 内 has_meta 的点。失败时恢复
+         * 已改写的旧元数据，保证调用方可在不改变旧段的前提下返回失败。 */
+        struct MetaRollback {
+            rtdbd_runtime_t *rt = nullptr;
+            std::vector<std::pair<uint32_t, rtdbd_meta_payload_t>> saved;
+            void Restore() {
+                if (rt == nullptr) return;
+                for (size_t i = saved.size(); i > 0; --i) {
+                    (void)rtdbd_embed_set_meta(rt, saved[i - 1].first,
+                                               &saved[i - 1].second);
+                }
+            }
+        };
+        auto apply_meta = [&](const std::set<uint32_t> &only_ids,
+                              MetaRollback *rb, std::string *err) -> bool {
+            rb->rt = rt;
+            rb->saved.clear();
+            for (const auto &kv : table) {
+                const PointDef &d = kv.second;
+                if (!d.has_meta || only_ids.count(d.id) == 0u) continue;
+                rtdbd_meta_payload_t old_meta;
+                std::memset(&old_meta, 0, sizeof(old_meta));
+                const int grc = rtdbd_embed_get_meta(rt, d.id, &old_meta);
+                if (grc != RTDBD_EMBED_RESULT_OK) {
+                    SetError(err, "rtdbd_embed_get_meta failed for '" + d.name +
+                                      "': " + rtdbd_embed_result_strerror(grc));
+                    return false;
+                }
+                rtdbd_meta_payload_t mp;
+                FillMetaPayload(d.meta, &mp);
+                rb->saved.emplace_back(d.id, old_meta);
+                const int mrc = rtdbd_embed_set_meta(rt, d.id, &mp);
+                if (mrc != RTDBD_EMBED_RESULT_OK) {
+                    SetError(err, "rtdbd_embed_set_meta failed for '" + d.name +
+                                      "': " + rtdbd_embed_result_strerror(mrc));
+                    rb->Restore();
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        std::set<uint32_t> all_ids;
+        for (const auto &p : catalog) all_ids.insert(p.id);
         std::set<uint32_t> new_ids;
         if (!has_existing) {
-            for (const auto &p : catalog) {
-                new_ids.insert(p.id);
-            }
+            new_ids = all_ids;
             if (!defs.empty()) {
                 const int reg =
                     rtdbd_embed_catalog_register(rt, defs.data(), defs.size());
@@ -1628,8 +1725,12 @@ private:
                     return false;
                 }
             }
+            MetaRollback rb;
+            if (!apply_meta(all_ids, &rb, error)) {
+                rtdbd_embed_destroy(rt); /* 新建段：destroy 清理，零副作用 */
+                return false;
+            }
         } else {
-            constexpr size_t kMaxCatalogReconcileDiffs = 4096;
             size_t total = 0;
             const int count_rc = rtdbd_embed_catalog_validate(
                 rt, defs.empty() ? nullptr : defs.data(), defs.size(),
@@ -1640,16 +1741,19 @@ private:
                 rtdbd_embed_destroy(rt);
                 return false;
             }
+            std::vector<rtdbd_embed_point_def_t> missing;
             if (total != 0) {
-                if (total > kMaxCatalogReconcileDiffs) {
-                    SetError(error, "catalog mismatch with existing segment (" +
-                                        std::to_string(total) +
-                                        " diff(s)): too many differences for "
-                                        "incremental reconciliation; cold rebuild required");
+                /* 差异全量取回（不再设 4096 上限，支持大规模纯追加保段重启）；
+                 * 内存由 vector 按实际 total 分配，分配失败 fail-closed。 */
+                std::vector<rtdbd_embed_catalog_diff_t> diffs;
+                try {
+                    diffs.resize(total);
+                } catch (const std::bad_alloc &) {
+                    SetError(error, "catalog validate failed: out of memory for " +
+                                        std::to_string(total) + " diff(s)");
                     rtdbd_embed_destroy(rt);
                     return false;
                 }
-                std::vector<rtdbd_embed_catalog_diff_t> diffs(total);
                 size_t got = 0;
                 const int v = rtdbd_embed_catalog_validate(
                     rt, defs.empty() ? nullptr : defs.data(), defs.size(),
@@ -1663,7 +1767,6 @@ private:
                 if (got < diffs.size()) {
                     diffs.resize(got);
                 }
-                std::vector<rtdbd_embed_point_def_t> missing;
                 std::vector<rtdbd_embed_catalog_diff_t> blocking;
                 for (const auto &d : diffs) {
                     if (d.kind == RTDBD_EMBED_CATALOG_DIFF_MISSING) {
@@ -1698,51 +1801,55 @@ private:
                     rtdbd_embed_destroy(rt);
                     return false;
                 }
-                if (!missing.empty()) {
-                    std::sort(missing.begin(), missing.end(),
-                              [](const rtdbd_embed_point_def_t &a,
-                                 const rtdbd_embed_point_def_t &b) {
-                                  return a.point_id < b.point_id;
-                              });
-                    for (size_t i = 0; i < missing.size();) {
-                        size_t j = i + 1;
-                        while (j < missing.size() &&
-                               missing[j].point_id == missing[j - 1].point_id + 1) {
-                            ++j;
-                        }
-                        const int reg = rtdbd_embed_catalog_register(
-                            rt, &missing[i], j - i);
-                        if (reg != RTDBD_EMBED_RESULT_OK) {
-                            SetError(error, std::string("catalog register missing points failed: ") +
-                                                rtdbd_embed_result_strerror(reg));
-                            rtdbd_embed_destroy(rt);
-                            return false;
-                        }
-                        for (size_t k = i; k < j; ++k) {
-                            new_ids.insert(missing[k].point_id);
-                        }
-                        i = j;
-                    }
-                }
             }
-        }
-
-        /* 元数据设置（has_meta 的点，prepared 状态可调）。 */
-        for (const auto &kv : table) {
-            const PointDef &d = kv.second;
-            if (!d.has_meta) continue;
-            rtdbd_meta_payload_t mp;
-            std::memset(&mp, 0, sizeof(mp));
-            mp.eur_min = d.meta.eur_min;
-            mp.eur_max = d.meta.eur_max;
-            mp.deadband = d.meta.deadband;
-            mp.flags = d.meta.flags;
-            const int mrc = rtdbd_embed_set_meta(rt, d.id, &mp);
-            if (mrc != RTDBD_EMBED_RESULT_OK) {
-                SetError(error, "rtdbd_embed_set_meta failed for '" + d.name +
-                                    "': " + rtdbd_embed_result_strerror(mrc));
+            std::set<uint32_t> missing_ids;
+            for (const auto &m : missing) {
+                missing_ids.insert(m.point_id);
+            }
+            std::set<uint32_t> existing_ids;
+            for (uint32_t id : all_ids) {
+                if (missing_ids.count(id) == 0u) existing_ids.insert(id);
+            }
+            /* 先对既有段点应用元数据（失败回滚旧元数据），再注册 MISSING 点，
+             * 避免 set_meta 失败时旧段已被不可逆地写入新注册点。 */
+            MetaRollback rb_existing;
+            if (!apply_meta(existing_ids, &rb_existing, error)) {
                 rtdbd_embed_destroy(rt);
                 return false;
+            }
+            if (!missing.empty()) {
+                std::sort(missing.begin(), missing.end(),
+                          [](const rtdbd_embed_point_def_t &a,
+                             const rtdbd_embed_point_def_t &b) {
+                              return a.point_id < b.point_id;
+                          });
+                for (size_t i = 0; i < missing.size();) {
+                    size_t j = i + 1;
+                    while (j < missing.size() &&
+                           missing[j].point_id == missing[j - 1].point_id + 1) {
+                        ++j;
+                    }
+                    const int reg = rtdbd_embed_catalog_register(
+                        rt, &missing[i], j - i);
+                    if (reg != RTDBD_EMBED_RESULT_OK) {
+                        rb_existing.Restore();
+                        SetError(error, std::string("catalog register missing points failed: ") +
+                                            rtdbd_embed_result_strerror(reg));
+                        rtdbd_embed_destroy(rt);
+                        return false;
+                    }
+                    for (size_t k = i; k < j; ++k) {
+                        new_ids.insert(missing[k].point_id);
+                    }
+                    i = j;
+                }
+                MetaRollback rb_missing;
+                if (!apply_meta(missing_ids, &rb_missing, error)) {
+                    rb_missing.Restore();
+                    rb_existing.Restore();
+                    rtdbd_embed_destroy(rt);
+                    return false;
+                }
             }
         }
 
@@ -1751,6 +1858,7 @@ private:
         id_to_name_.swap(id_table);
         last_change_.clear();
         new_ids_ = std::move(new_ids);
+        had_existing_points_ = has_existing;
         prepared_ = true;
         started_ = false;
         ready_.store(false);
@@ -1906,6 +2014,7 @@ private:
     std::map<uint32_t, std::string> id_to_name_;
     std::map<uint32_t, ChangeBaseline> last_change_;
     std::set<uint32_t> new_ids_;
+    bool had_existing_points_ = false; /* Prepare 时旧段已有命名点（近似 segment_existed） */
 
     /* worker 线程与任务队列。 */
     std::mutex mu_;
