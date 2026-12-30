@@ -28,6 +28,19 @@ if(TARGET test_c_policy)
         ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
 
+# v3.12.1 issue #30 缺陷3：connector 断连判定纯逻辑（OFF 构建下无 SDK 依赖，可直接链接）。
+if(TARGET test_c_connector_reconnect)
+    target_sources(test_c_connector_reconnect PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/vsoa/vsoa_connector.c)
+    target_include_directories(test_c_connector_reconnect PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src
+        ${PROJECT_SOURCE_DIR}/rtdbd/include)
+    # ON 构建下也只测 OFF 可见的纯逻辑：强制撤销该宏，避免把 libvsoa 链接依赖带进单测。
+    target_compile_options(test_c_connector_reconnect PRIVATE -UINDURTDB_ENABLE_VSOA)
+    target_compile_definitions(test_c_connector_reconnect PRIVATE
+        RTDBD_CONNECTOR_SRC="${PROJECT_SOURCE_DIR}/rtdbd/src/vsoa/vsoa_connector.c")
+endif()
+
 # 版本一致性：期望值由 CMake project(VERSION) 注入，测试端不得硬编码，
 # 否则每次发布都会漂移（v3.3.0 发布时实测踩到）。
 if(TARGET test_c_version)
@@ -69,7 +82,8 @@ endif()
 # S1：全局 epoch + digest 纯函数单测（GLOB 已生成 target，此处接实现源文件）。
 if(TARGET test_c_epoch)
     target_sources(test_c_epoch PRIVATE
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
     target_include_directories(test_c_epoch PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/include ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
@@ -102,7 +116,9 @@ if(TARGET test_c_snapshot_apply)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_snapshot_apply.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_digest.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
     target_include_directories(test_c_snapshot_apply PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
         ${PROJECT_SOURCE_DIR}/rtdbd/src)
@@ -146,8 +162,36 @@ endif()
 if(TARGET test_c_sync_watermark)
     target_sources(test_c_sync_watermark PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c
-        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c)
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_epoch.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
     target_include_directories(test_c_sync_watermark PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+endif()
+
+# issue #42：运行日志外部 sink（实例 sink + 进程级全局 sink）。
+if(TARGET test_c_logbuf)
+    target_sources(test_c_logbuf PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
+    target_include_directories(test_c_logbuf PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+endif()
+
+# issue #42：`sync:` YAML 段解析（rtdbd_conf 纯叶子模块）。
+if(TARGET test_c_rtdbd_conf)
+    target_sources(test_c_rtdbd_conf PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c)
+    target_include_directories(test_c_rtdbd_conf PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/include
+        ${PROJECT_SOURCE_DIR}/rtdbd/src)
+endif()
+
+# issue #36：全量拉取会话 epoch 钉住（纯逻辑，page 0 定值、后续页回放）。
+if(TARGET test_c_sync_pull_pin)
+    target_sources(test_c_sync_pull_pin PRIVATE
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/cluster/rtdbd_sync_logic.c)
+    target_include_directories(test_c_sync_pull_pin PRIVATE
         ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/rtdbd/include
         ${PROJECT_SOURCE_DIR}/rtdbd/src)
 endif()
@@ -178,6 +222,7 @@ if(TARGET test_c_dispatch)
         ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_conf.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/stats.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/subtab.c
+        ${PROJECT_SOURCE_DIR}/rtdbd/src/rtdbd_sink.c
         ${PROJECT_SOURCE_DIR}/rtdbd/src/logbuf.c)
     target_include_directories(test_c_dispatch PRIVATE
         ${PROJECT_SOURCE_DIR}/rtdbd/include

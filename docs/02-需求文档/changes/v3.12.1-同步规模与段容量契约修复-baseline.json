@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-21T07:47:31.357750+00:00",
+  "capturedAtNs": 1797839251357749988,
+  "artifacts": [
+    {
+      "path": "v3.12.1-同步规模与段容量契约修复.md",
+      "md5": "403284d9c2fb0870c667c9632d783a93",
+      "size": 7920,
+      "mtimeNs": 1797839249173013912,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/cluster/rtdbd_digest.h",
+      "md5": "5cf230e03f3215743f7496cf26115f64",
+      "size": 1293,
+      "mtimeNs": 1795683427087337225,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/cluster/rtdbd_digest.c",
+      "md5": "d63198c35ff5e4c189cbce50a9d76471",
+      "size": 3158,
+      "mtimeNs": 1795683427087278432,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/vsoa/vsoa_adapter.c",
+      "md5": "6b9872b4df43fed31c9eed6e21e76bc9",
+      "size": 85510,
+      "mtimeNs": 1797665664591925355,
+      "birthNs": null
+    },
+    {
+      "path": "../../../src/core/irt_shm.c",
+      "md5": "b4f097394a814c06b0c80fd2dcd14dd0",
+      "size": 9686,
+      "mtimeNs": 1797665664592664637,
+      "birthNs": null
+    },
+    {
+      "path": "../../../src/core/irt_index.c",
+      "md5": "efeb696502ce7f90d227b294300c298c",
+      "size": 10154,
+      "mtimeNs": 1792459489280052697,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/unit/test_c_digest.cpp",
+      "md5": "2269fc31539382d84eb480b4e70432b6",
+      "size": 3799,
+      "mtimeNs": 1795683427099209924,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/unit/test_c_shm.cpp",
+      "md5": "3cba6824731fed54011e97a3040286a2",
+      "size": 3592,
+      "mtimeNs": 1792454906358825183,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/unit/test_c_api_v2.cpp",
+      "md5": "95e5e0fe5dafab91650d0092a408f6ce",
+      "size": 20632,
+      "mtimeNs": 1797657474776219880,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/integration/test_vsoa_sync.cpp",
+      "md5": "63896538c1d0981759bc7d2c49500b98",
+      "size": 14001,
+      "mtimeNs": 1797651456166525435,
+      "birthNs": null
+    }
+  ]
+}

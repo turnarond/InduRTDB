@@ -186,6 +186,29 @@ void indurtdb_h_close(indurtdb_t* h) {
     inst_free(h);
 }
 
+void indurtdb_h_detach(indurtdb_t* h) {
+    if (!h) return;
+    if (h->initialized) {
+        if (h->shm.os.owner) {
+            /* issue #42 评审 P1-2：fork 后子进程继承 os.owner=true 但 owner_pid
+             * 仍是父 PID，不得改写存活父进程的段头（否则置 DETACHED 会诱导第三方
+             * 接管形成双 owner）。仅本进程确为 owner 时写段头；子进程按非 owner 处理。 */
+            if (h->owner_pid == 0 || h->owner_pid == (int32_t)getpid()) {
+                irt_header_t* hdr = irt_shm_header(&h->shm);
+                if (hdr) {
+                    hdr->owner_pid = 0;
+                    hdr->flags |= IRT_HDR_FLAG_DETACHED;
+                    (void)irt_header_seal(hdr); /* flags 在 CRC 范围内，必须重封 */
+                }
+            }
+            h->shm.os.owner = false;       /* 解除 owner -> unmap 时不 shm_unlink */
+        }
+        inst_shutdown(h);
+    }
+    if (h == g_default) g_default = NULL;
+    inst_free(h);
+}
+
 bool indurtdb_h_is_initialized(const indurtdb_t* h) {
     return h && __atomic_load_n(&h->initialized, __ATOMIC_ACQUIRE);
 }
@@ -1011,8 +1034,7 @@ void indurtdb_shutdown(void) {
  * 会连带销毁运行时注册的点位与已写入的值——对工业 RTDB 不可接受。 */
 void indurtdb_detach(void) {
     if (!g_default) return;
-    g_default->shm.os.owner = false;   /* 解除 owner → unmap 时不 unlink */
-    indurtdb_h_close(g_default);
+    indurtdb_h_detach(g_default);
 }
 
 bool indurtdb_is_initialized(void) {

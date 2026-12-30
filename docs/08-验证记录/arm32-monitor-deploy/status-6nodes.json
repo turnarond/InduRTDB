@@ -1,0 +1,119 @@
+{
+  "action": "status",
+  "results": [
+    {
+      "host": "192.168.20.123",
+      "telnet": true,
+      "processes": [
+        "rtdbd-device-agent <orphan>         R       21    21     4136KB     0     0 root",
+        "rtdbd            <orphan>         R       20    20    50856KB     0     0 root",
+        "soak2            <orphan>         R        9     9     1420KB     0     0 root"
+      ],
+      "shm": [
+        "indurtdb_s5mon  indurtdb_s5soak"
+      ],
+      "ports": {
+        "agent": 18997,
+        "vsoa": 18999
+      },
+      "agent_cmdline": "cat /proc/21/cmdline\n./rtdbd-device-agent --agent-bind 192.168.20.123 --agent-port 18997 --agent-port-file /root/indurtdb_monitor/agent.port --agent-passwd-file /root/indurtdb_monitor/agent_passwd --upstream-host 127.0.0.1 --upstream-port 18999 --token-ro-file /root/indurtdb_monitor/tok_ro --token-admin-file /root/indurtdb_monitor/tok_admin\n[root@sylixos:/root]#",
+      "token_leaked_in_cmdline": false,
+      "error": null,
+      "agent_port_open": true
+    },
+    {
+      "host": "192.168.20.124",
+      "telnet": true,
+      "processes": [],
+      "shm": [],
+      "ports": {
+        "agent": 18997,
+        "vsoa": 18999
+      },
+      "agent_cmdline": null,
+      "token_leaked_in_cmdline": null,
+      "error": null,
+      "agent_port_open": false
+    },
+    {
+      "host": "192.168.20.125",
+      "telnet": true,
+      "processes": [
+        "rtdbd-device-agent <orphan>         R       41    41     4136KB     0     0 root",
+        "rtdbd            <orphan>         R       40    40    50920KB     0     0 root",
+        "soak2            <orphan>         R       20    20     1420KB     0     0 root"
+      ],
+      "shm": [
+        "indurtdb_s5mon  indurtdb_s5soak"
+      ],
+      "ports": {
+        "agent": 18997,
+        "vsoa": 18999
+      },
+      "agent_cmdline": "cat /proc/41/cmdline\n./rtdbd-device-agent --agent-bind 192.168.20.125 --agent-port 18997 --agent-port-file /root/indurtdb_monitor/agent.port --agent-passwd-file /root/indurtdb_monitor/agent_passwd --upstream-host 127.0.0.1 --upstream-port 18999 --token-ro-file /root/indurtdb_monitor/tok_ro --token-admin-file /root/indurtdb_monitor/tok_admin\n[root@sylixos:/root]#",
+      "token_leaked_in_cmdline": false,
+      "error": null,
+      "agent_port_open": true
+    },
+    {
+      "host": "192.168.20.126",
+      "telnet": true,
+      "processes": [
+        "rtdbd-device-agent <orphan>         R       56    56     4136KB     0     0 root",
+        "rtdbd            <orphan>         R       55    55    50856KB     0     0 root",
+        "soak2            <orphan>         R       33    33     1420KB     0     0 root"
+      ],
+      "shm": [
+        "ecs_instance_Nd0fTNEbwp4n2Vb5       indurtdb_s5mon",
+        "ecs_instance_TpDGqTJd_g3JaSgk_abcd  indurtdb_s5soak"
+      ],
+      "ports": {
+        "agent": 18997,
+        "vsoa": 18999
+      },
+      "agent_cmdline": "cat /proc/56/cmdline\n./rtdbd-device-agent --agent-bind 192.168.20.126 --agent-port 18997 --agent-port-file /root/indurtdb_monitor/agent.port --agent-passwd-file /root/indurtdb_monitor/agent_passwd --upstream-host 127.0.0.1 --upstream-port 18999 --token-ro-file /root/indurtdb_monitor/tok_ro --token-admin-file /root/indurtdb_monitor/tok_admin\n[root@sylixos:/root]#",
+      "token_leaked_in_cmdline": false,
+      "error": null,
+      "agent_port_open": true
+    },
+    {
+      "host": "192.168.20.127",
+      "telnet": true,
+      "processes": [
+        "rtdbd-device-agent <orphan>         R       28    28     4136KB     0     0 root",
+        "rtdbd            <orphan>         R       27    27    50856KB     0     0 root",
+        "soak2            <orphan>         R       13    13     1420KB     0     0 root"
+      ],
+      "shm": [
+        "indurtdb_s5mon  indurtdb_s5soak"
+      ],
+      "ports": {
+        "agent": 18997,
+        "vsoa": 18999
+      },
+      "agent_cmdline": "cat /proc/28/cmdline\n./rtdbd-device-agent --agent-bind 192.168.20.127 --agent-port 18997 --agent-port-file /root/indurtdb_monitor/agent.port --agent-passwd-file /root/indurtdb_monitor/agent_passwd --upstream-host 127.0.0.1 --upstream-port 18999 --token-ro-file /root/indurtdb_monitor/tok_ro --token-admin-file /root/indurtdb_monitor/tok_admin\n[root@sylixos:/root]#",
+      "token_leaked_in_cmdline": false,
+      "error": null,
+      "agent_port_open": true
+    },
+    {
+      "host": "192.168.20.128",
+      "telnet": true,
+      "processes": [
+        "rtdbd-device-agent <orphan>         R       41    41     4136KB     0     0 root",
+        "rtdbd            <orphan>         R       40    40    50856KB     0     0 root"
+      ],
+      "shm": [
+        "ecs_instance_TsdFXEhpkqt-AEum_b663  indurtdb_s5mon"
+      ],
+      "ports": {
+        "agent": 18997,
+        "vsoa": 18999
+      },
+      "agent_cmdline": "cat /proc/41/cmdline\n./rtdbd-device-agent --agent-bind 192.168.20.128 --agent-port 18997 --agent-port-file /root/indurtdb_monitor/agent.port --agent-passwd-file /root/indurtdb_monitor/agent_passwd --upstream-host 127.0.0.1 --upstream-port 18999 --token-ro-file /root/indurtdb_monitor/tok_ro --token-admin-file /root/indurtdb_monitor/tok_admin\n[root@sylixos:/root]#",
+      "token_leaked_in_cmdline": false,
+      "error": null,
+      "agent_port_open": true
+    }
+  ]
+}

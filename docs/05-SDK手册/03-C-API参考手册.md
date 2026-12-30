@@ -1,12 +1,12 @@
 # InduRTDB C API 参考手册
 
-**版本**: 3.11.0 | **更新日期**: 2026-11-07 | **变更**: v3.11 为 1 万订阅与批量 I/O，**无公开 C API 变更**；公开 API 仍为 **117 个**：v1 全局函数 **62** + v2 句柄函数 **55**。
+**版本**: 3.12.1 | **更新日期**: 2026-12-19 | **变更**: issue #42 新增 v2 句柄 API `indurtdb_h_detach()`（保段脱离）；公开 API 为 **118 个**：v1 全局函数 **62** + v2 句柄函数 **56**。issue #44 的宿主数据面/目录/wakeup/能力 API 位于独立公共头 `<rtdbd/rtdbd_embed.h>`（ABI v2），不新增 `indurtdb.h` 核心函数，**118 计数不变**，详见 [`06-rtdbd嵌入式运行时指南.md`](./06-rtdbd嵌入式运行时指南.md)。
 
 > 此前本段长期记为「90 个 = 47 + 43」，而 v3.7 主题 A/B 已新增多个 API。该计数是 `scripts/check_api_count.py`（CI 第一道门禁）的基准，两者失配会让流水线在 10 秒内直接失败。改动 API 时须同步三处：本文首段 · 该脚本 `EXPECTED_*` · 其注释中的版本标注。
 >
-> **v3.12 计划增量（D8，尚未实现）**：`indurtdb_h_wait_sync()` 已在 `13` 号裁决 §9.1 冻结为新增公开 API，但实现尚未开工（第二签硬条件未闭环前禁止写代码）。落地后计数变为 **118 = 62 + 56**，须同步本文首段、`docs/06-开发规划` 与 `check_api_count.py` 的 `EXPECTED_*`；该脚本已用 `PLANNED_V2_APIS` 台账显式登记目标基准 56/118，并在「API 已落地但基准未同步」时强制 FAIL，防止静默漂移。
+> **v3.12 计划增量（D8，尚未实现）**：`indurtdb_h_wait_sync()` 已在 `13` 号裁决 §9.1 冻结为新增公开 API，但实现尚未开工（第二签硬条件未闭环前禁止写代码）。issue #42 已先落地 `indurtdb_h_detach()`（118 = 62 + 56）；`wait_sync` 落地后计数变为 **119 = 62 + 57**，须同步本文首段、`docs/06-开发规划` 与 `check_api_count.py` 的 `EXPECTED_*`；该脚本已用 `PLANNED_V2_APIS` 台账显式登记目标基准 57/119，并在「API 已落地但基准未同步」时强制 FAIL，防止静默漂移。
 >
-> **判据等价替换（2026-11-07 独立第三签裁定 A′，见 `reviews/v3.12-整改复验-独立第三签.md`）**：复评第二签硬条件 1 的字面要求为「`check_api_count.py` 基准同步 56/118」。**当前生效基准 `EXPECTED_*` 仍为 55/117**（与真实头文件一致），56/118 是 `PLANNED_V2_APIS` 派生登记的**目标基准** `target_*`，不是已同步的基准。第三签独立实测确认：该 API 尚未实现（`grep wait_sync` 0 命中），机械改 `EXPECTED_V2=56` 会让门禁恒红，违反「门禁必须可证伪、不允许恒红或恒绿」；故裁定此为**原字面判据的等价替换**，非「基准已同步」。该替换及提请单 §2 中「由实现方改写的复验判据」已在条件台账 HC1 note 与 13 号 §10.3 留痕，避免后续复验误读。
+> **判据等价替换（2026-11-07 独立第三签裁定 A′，见 `reviews/v3.12-整改复验-独立第三签.md`）**：复评第二签硬条件 1 的字面要求为「`check_api_count.py` 基准同步 56/118」。当时基准 `EXPECTED_*` 为 55/117（与真实头文件一致），56/118 是 `PLANNED_V2_APIS` 派生登记的**目标基准** `target_*`；issue #42 已把基准同步为 56/118（`indurtdb_h_detach` 落地），`wait_sync` 的目标基准顺延为 57/119。第三签独立实测确认：该 API 尚未实现（`grep wait_sync` 0 命中），机械改 `EXPECTED_V2=56` 会让门禁恒红，违反「门禁必须可证伪、不允许恒红或恒绿」；故裁定此为**原字面判据的等价替换**，非「基准已同步」。该替换及提请单 §2 中「由实现方改写的复验判据」已在条件台账 HC1 note 与 13 号 §10.3 留痕，避免后续复验误读。
 
 **头文件**: `<indurtdb/indurtdb.h>`
 **链接**: `-lindurtdb -lpthread -lrt`
@@ -18,7 +18,7 @@
 v3.4 起支持**去单例化**：同一进程可同时持有多个实例，各自读写互不干扰。
 
 - `indurtdb_t`：不透明句柄（定义于库实现）。
-- `indurtdb_h_open(&h, instance_id, &cfg)` / `indurtdb_h_close(h)`：打开 / 关闭实例。
+- `indurtdb_h_open(&h, instance_id, &cfg)` / `indurtdb_h_close(h)` / `indurtdb_h_detach(h)`：打开 / 关闭 / 保留共享内存段地脱离实例。
 - v2 函数一律加 `_h_` 前缀（C 无重载），入参首位为 `indurtdb_t* h`，返回**语义化错误码**（见下）。
 - v1 的 62 个全局函数**全部保留**，行为不变，等于默认句柄 `g_default` 的薄封装 —— 既有调用方**零改动**即可升级到 v3.4。v1 在 v3.5 起标注 `deprecated` 并最终移除。
 
@@ -51,13 +51,13 @@ indurtdb_h_close(b);
 
 > v1 接口向后兼容：只判 `< 0` 的旧代码行为完全不变；`ERR_NOT_INIT` 对 v1 被映射回 `-1`。
 
-### v2 句柄函数完整清单（共 55 个）
+### v2 句柄函数完整清单（共 56 个）
 
 所有 `indurtdb_h_*` 与对应 v1 全局函数**签名同构**（仅入参首位多 `indurtdb_t* h`），返回**语义化错误码**（见上方错误码表）。下表为全量收录，与 `indurtdb.h` 公开 API 一一对应。
 
 | v2 句柄函数 | 对应 v1 | 类别 |
 |---|---|---|
-| `indurtdb_h_open` / `indurtdb_h_close` / `indurtdb_h_is_initialized` | `indurtdb_initialize` / `indurtdb_shutdown` / `indurtdb_is_initialized` | 生命周期 |
+| `indurtdb_h_open` / `indurtdb_h_close` / `indurtdb_h_detach` / `indurtdb_h_is_initialized` | `indurtdb_initialize` / `indurtdb_shutdown` / `indurtdb_detach` / `indurtdb_is_initialized` | 生命周期 |
 | `indurtdb_h_write_bool` / `h_write_int32` / `h_write_double` / `h_write_string` | `indurtdb_write_bool/int32/double/string` | 写·单点 |
 | `indurtdb_h_write_int64` / `h_write_uint32` / `h_write_float` | `indurtdb_write_int64/uint32/float` | 写·单点（v3.4 类型扩展） |
 | `indurtdb_h_write_bool_ts` / `h_write_int32_ts` / `h_write_double_ts` / `h_write_string_ts` | `indurtdb_write_*_ts` | 写·携带采集时刻 |
@@ -78,7 +78,7 @@ indurtdb_h_close(b);
 | `indurtdb_h_find_by_name_in` / `h_create_point_in` / `h_rename_point_in` / `h_delete_point_in` | `—`（v3.9 新增，无 v1 对应） | 索引/CRUD·分区限定（v3.9） |
 | `indurtdb_h_set_partition` | `—`（v3.9 新增，无 v1 对应） | 分区默认值（v3.9） |
 
-> v2 句柄函数同样支持 `indurtdb_cfg_t { max_points, max_subscribers }`（`indurtdb_h_open` 第三参）。多实例下 `g_default` 与 `h_open` 创建的句柄互不干扰。
+> v2 句柄函数同样支持 `indurtdb_cfg_t { max_points, max_subscribers }`（`indurtdb_h_open` 第三参）。多实例下 `g_default` 与 `h_open` 创建的句柄互不干扰。附加既有段时两个容量字段均须与段头严格一致（否则 `indurtdb_h_open` 返回 `INDURTDB_ERR_ARG`，保留旧段）。
 
 #### 分区（partition）语义（v3.9 新增）
 
@@ -148,7 +148,7 @@ typedef void (*indurtdb_callback_t)(uint32_t id,
 | 1 | **单进程单例** | 同一进程内 `indurtdb_initialize()` 只能持有一个实例；切换实例必须先 `indurtdb_shutdown()`。不同 `instance_id` 的跨进程隔离正常。 |
 | 2 | **`peek()` 为单拷贝** | 数据经 Seqlock 拷贝到 `_Thread_local` 缓冲后返回其指针，**同线程下一次 `peek()` 即覆盖**；需长期持有请用 `indurtdb_read_point()` 拷贝到自管理缓冲。 |
 | 3 | **写冲突库内有限重试** | 多写者并发时 `write_*` 对 Seqlock 冲突自动重试（`IRT_SEQLOCK_MAX_RETRY=3` + `sched_yield`，与 CRUD 路径同一模式），实测 2 线程丢写率由 ~50% 降至 <2%。重试耗尽返回 `INDURTDB_ERR_BUSY(-5)`；只读点位返回 `INDURTDB_ERR_READ_ONLY(-6)`。调用方应**按截止时间**（非固定次数）重试，且只对 `BUSY` 重试。 |
-| 4 | **超时检测 best-effort** | `indurtdb_check_timeouts()` 扫描时若遇写冲突会跳过该点位, 单次调用不保证覆盖全部点位; 周期性调用即可收敛。**严苛边界**: 写入者以最大速率**自旋**(无间隙连续写)时, 全局单 seqlock 的可用窗口极短, 扫描可能整轮取不到写锁而返回 `0`; 真实采集周期(ms 级)下不会触发, 见 [issue #19](https://github.com/turnarond/InduRTDB/issues/19)。 |
+| 4 | **超时检测 best-effort** | `indurtdb_check_timeouts()` 扫描时若遇写冲突会跳过该点位, 单次调用不保证覆盖全部点位; 周期性调用即可收敛。**严格边界**: 极端连续写入下仍可能跳过部分点位, 但 v3.4 T7 已加入写锁有限重试（`IRT_SEQLOCK_MAX_RETRY=3` + `sched_yield`），并用 `indurtdb_get_scan_skipped()` 计数被跳过点数；原「整轮返回 0」问题已修复，[issue #19](https://github.com/turnarond/InduRTDB/issues/19) 已关闭。 |
 | 5 | **订阅为进程内回调** | 回调仅在**本进程**内注册的订阅者上触发，**不支持跨进程变更通知**（核心库 `indurtdb_subscribe` 仅进程内；跨进程经 v3.3 的 `rtdbd`/`irtcli` 订阅事件实现）。 |
 | 6 | **无鉴权/加密/持久化（库级）** | 核心库不提供网络服务、认证、加密与持久化；`access` 字段是静态只读标记，不是访问控制机制。这些能力由 node-server / 上层 Bridge 承担。v3.4 起 `rtdbd` 守护进程的**管控通道**（`SET_META` 元数据写）走本机 `SO_PEERCRED` 的 UID 级鉴权（deny by default），属**进程级**管控，非库级网络鉴权；跨主机 / 传输加密仍不在范围内。 |
 | 7 | **rtdbd 管控策略无热加载** | `rtdbd` 的 UID 写策略（`--config` / `-p` 指定的策略文件）**仅在进程启动时加载一次**；运行时修改策略文件不会即时生效，须**重启 rtdbd** 方能应用新规则。当前版本不提供策略热加载 / SIGHUP 重载。 |
@@ -173,6 +173,9 @@ int indurtdb_initialize(const char* instance_id,
 **返回值**: 0 成功, -1 失败 (调用 `indurtdb_get_last_error()` 获取详情)。
 
 首个调用的进程成为 owner 并初始化共享内存段。后续进程通过相同 instance_id 附加到已有段。
+附加既有段时 `max_points` 与 `max_subscribers` 必须与创建时**完全一致**；任一不一致会
+fail-closed 拒绝 attach（`indurtdb_initialize` 返回 -1，`indurtdb_h_open` 返回
+`INDURTDB_ERR_ARG`），既有段保持不变，不会按较小请求尺寸重映射或越界访问索引区。
 
 ### indurtdb_shutdown
 
@@ -196,6 +199,26 @@ void indurtdb_detach(void);
 `indurtdb_shutdown()`，owner 语义会删除整段，把「配置写错」升级为「运行时注册的点位与已
 写入的值一并销毁」。改用 `indurtdb_detach()` 后，下一次启动仍可 attach 原段，由运维修正
 问题即可恢复。
+
+### indurtdb_h_detach（v3.12.1 / issue #42）
+
+```c
+void indurtdb_h_detach(indurtdb_t* h);
+```
+
+v2 句柄版本的保段脱离：释放句柄对应的进程本地资源并解除映射，但**不删除共享内存段**。
+
+- owner 调用：清零段头 `owner_pid`，并在 `header.flags` 置 `IRT_HDR_FLAG_DETACHED`
+  （该字段在 CRC 范围内，函数内自动重封）；后续同类（`indurtdb_h_open` 或 rtdbd）
+  attach 时识别标记并重新接管 owner、清标记。普通段（无标记且 `owner_pid==0`）保持
+  既有语义，不触发接管。
+- 非 owner 调用：仅解除映射，等价于 `indurtdb_h_close(h)`，不改写段头；fork 后的子进程
+  即使继承 `owner=true`，因 `owner_pid` 为父 PID，也按非 owner 处理（保护存活父进程的段）。
+- 幂等；`h == NULL` 安全无操作。v1 `indurtdb_detach()` 委托本函数（对默认句柄调用）。
+- 并发约束：detach 与后续 attach 须串行化（旧句柄释放后新进程再 attach），不提供无协调的
+  并发接管仲裁。
+- 典型用途：`rtdbd_embed_stop(rt, true)` 保段停止、CLI 配置/自检 fail-fast 保段；
+  也可用于“优雅交付重启”：旧 owner detach 后新进程 attach 既有段并接着读写。
 
 ### indurtdb_is_initialized
 
@@ -696,7 +719,10 @@ int indurtdb_check_timeouts(uint64_t timeout_ns);
 
 **约束**: 该扫描为 **best-effort** —— 遍历过程中若某个点位正处在写冲突状态会跳过该点, 因此单次调用不保证覆盖全部点位; 建议周期性调用使其收敛。时钟获取失败时整体跳过, 不会把所有点误标为 TIMEOUT。
 
-**严苛边界(实测)**: 若写入者以最大速率**自旋**写入(无间隙连续 `write_*`), 全局单 seqlock 的"偶数窗口"极短, 扫描可能**整轮取不到写锁而返回 0**。真实采集周期(ms 级)下不会触发。该边界已立 [issue #19](https://github.com/turnarond/InduRTDB/issues/19) 供后续评估(扫描侧让步/退避、写锁有限重试等)。
+**冲突边界（v3.4 T7 已修复）**：早期实现中，写入者无间隙自旋时全局单 seqlock 的偶数窗口极短，
+扫描可能整轮取不到写锁而返回 0。现写锁获取带 3 次有限重试 + 退避 + `sched_yield()`，
+并有 `indurtdb_get_scan_skipped()` / `indurtdb_h_get_scan_skipped()` 统计被跳过点数。
+剩余边界仅为 best-effort 的逐点跳过，周期性调用即可收敛；[issue #19](https://github.com/turnarond/InduRTDB/issues/19) 已关闭。
 
 ### indurtdb_get_write_count
 
@@ -926,6 +952,12 @@ tok-plc-1   0 0 plc-line-1   plc
 | 正常 | 加载为初始成员表；后续 `SET_PEERS` / `/sync/peers/set` 整组覆盖，不回写文件 |
 
 > 该能力**不依赖 VSOA**：`--peers-file` 为纯 POSIX 长选项（option 值 1008），OFF / ON 构建同编同测。核心逻辑拆入 `rtdbd/src/cluster/rtdbd_peers_file.c`（纯文件解析，无 fd/socket/VSOA 耦合），由 `rtdbd.c` 在 getopt 解析后、fail-fast 前调用。
+
+**同步规模与摘要（v3.12.1，issue #31）**：`/sync/hello` 的 `struct_hash/value_digest/n_points`
+覆盖当前 `max_points` 容量内全部已注册命名点（不再截断 512）；旧分页端点 `/sync/snapshot`
+同样按全部命名点计算 `total_pages` 并分页（每页 ≤512 点）。全量拉取端点
+`/sync/snapshot/full` 的接收端应用上限仍为 512 页 × 512 点 = **262,144 点**（超此规模的
+部署需按 <262,144 点容量规划或分域部署）。
 
 ## 完整示例
 

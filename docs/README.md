@@ -1,5 +1,11 @@
 # InduRTDB 文档总览
 
+> **2026-12-21 issue #31：同步规模上限与段容量契约修复**：变更卡 [`v3.12.1-同步规模与段容量契约修复`](./02-需求文档/changes/v3.12.1-同步规模与段容量契约修复.md)（[`独立复核`](./03-设计文档/reviews/v3.12.1-同步规模与段容量契约修复-独立复核.md)）；`rtdbd_digest` 新增流式增量摘要 API，`/sync/hello` 摘要与旧 `/sync/snapshot` 分页覆盖全部已注册命名点（去 512 截断），`/sync/snapshot/full` 维持 262,144 点应用上限；`irt_shm` attach 要求 `max_points` 与 `max_subscribers` 均严格匹配段头（fail-closed 保留旧段），`irt_index_bind` 以段头容量为准；不改 SHM 布局/段版本/API 计数 118/UDS-VSOA 协议。
+
+> **2026-12-19 issue #44：rtdbd_embed 宿主数据面 API**：变更卡 [`v3.12.1-rtdbd_embed宿主数据面API`](./02-需求文档/changes/v3.12.1-rtdbd_embed宿主数据面API.md)；新增 prepare/start_prepared 两阶段生命周期、dispatch 写/读/列/元数据/查名、程序化目录 scan/validate/register（预启动旧段全量校验/零副作用注册）、跨线程 wakeup、`RTDBD_EMBED_ABI_VERSION=2`/能力位、change 事件 v2（string/source）；核心 API 计数仍 118；指南见 [`05-SDK手册/06-rtdbd嵌入式运行时指南`](./05-SDK手册/06-rtdbd嵌入式运行时指南.md)。
+
+> **2026-12-19 issue #42：rtdbd 可嵌入运行时**：变更卡 [`v3.12.1-rtdbd可嵌入运行时`](./02-需求文档/changes/v3.12.1-rtdbd可嵌入运行时.md)（[`独立复核`](./03-设计文档/reviews/v3.12.1-rtdbd可嵌入运行时-独立复核.md)）；保留独立 `rtdbd` 进程并新增可链接静态库 `rtdbd_embed`（`<rtdbd/rtdbd_embed.h>`，安装导出 `InduRTDB::rtdbd_embed`），公开 v2 保段 API `indurtdb_h_detach()`（API 118 = 62 + 56）；`sync:` YAML 段支持子集并 fail-fast，`normalize_source_ts_ns`/变更 sink/日志 sink 可注入；指南见 [`05-SDK手册/06-rtdbd嵌入式运行时指南`](./05-SDK手册/06-rtdbd嵌入式运行时指南.md)。
+
 > **v3.12.1 正式版交付说明（2026-12-04 更新）**：[`交付说明-v3.12.1.md`](./交付说明-v3.12.1.md)——B 段 P3/P6/P7/P8/P9/P10/P11 七项均按现场机器证据 `measured` 并通过独立签，发布门 FAIL=0；正式 tag `v3.12.1`，已合入 `main`/`release/v3.12`。生产支持口径另行按长稳验收确定。（下方各阶段登记行中的 FAIL 8/FAIL 7/未打 tag 为历史时点记录，保留作审计。）
 
 > **v3.12.0 功能边界版交付说明（2026-11-26 更新）**：[`交付说明-v3.12.0.md`](./交付说明-v3.12.0.md)——功能盘点 + S1–S4 同步语义 + S5/S5b/S5c/S5d 6 板现场取证完成；发布门 **FAIL 7**（未放行）；含集群同步边界声明（13 号 D1：rtdbd 内自持、不依赖 node-server；主备切换不做）、能力清单、使用手册与 SDK 接口索引。**边界版 tag `v3.12.0-fence`**（非 `v3.12.0` 正式版）、`VERSION` 3.12.0、未合 main、对外口径"未验证、不支持生产部署"未改。（后续各阶段登记行中的 FAIL 8/未打 tag 为历史时点记录，保留作审计。）
@@ -14,7 +20,7 @@
 | [`02-需求文档/`](./02-需求文档/) | 需求规格说明书（SRS）、编码规范 | 需求/架构/评审人员 |
 | [`03-设计文档/`](./03-设计文档/) | 概要设计（HLD）、详细设计（LLD）、集成产品化设计 | 架构师、开发者 |
 | [`04-技术文档/`](./04-技术文档/) | Seqlock 无锁算法、从 C++ 到 C 重写实践 | 进阶开发者 |
-| [`05-SDK手册/`](./05-SDK手册/) | 快速入门、开发者指南、C API 参考、集成指南、**v1→v2 迁移指引** | 集成开发者 |
+| [`05-SDK手册/`](./05-SDK手册/) | 快速入门、开发者指南、C API 参考、集成指南、**v1→v2 迁移指引**、**rtdbd 嵌入式运行时指南** | 集成开发者 |
 | [`06-开发规划/`](./06-开发规划/) | 开发总结、版本完成总结、任务规划、技术演进规划、产品化交付计划、**功能评审与下一步规划**、**文档一致性检查清单**、**v3.3/v3.4/v3.9 任务规划与 UDS 实测报告**、**Linux 产品化完善计划** | 维护者、贡献者 |
 | [`07-部署运维/`](./07-部署运维/) | **安装配置、启动守护、监控诊断、故障排查与升级** | 集成开发者、运维人员 |
 | [`08-验证记录/`](./08-验证记录/) | **验收证据**：端到端测试输出、协议/布局实测、功能视图截图（命名约定见目录内 README） | 维护者、评审人员 |
@@ -74,10 +80,17 @@
 
 > **2026-12-02 ARM32 现场产物与单板 smoke**：[`ARM32现场产物构建报告`](./08-验证记录/v3.12-ARM32现场产物构建报告.md) + [`ARM32未对齐统计读修复报告`](./08-验证记录/v3.12-ARM32未对齐统计读修复-实施与验证报告.md)。M580CN 现场改为 192.168.20.123–128 ARM32 用户态；ARM32 rtdbd/s5_forensics/sylixos_smoke 交叉零警告，`.127` 单板 smoke PASS（4 passed, 1 N/A）。诊断模式 API 未在 VSOA 80/3000 上找到，`.123` 恢复但仅 80/3000，`.124/.126/.128` 未开管理端口，**未取 6/6 现场真值，发布门 FAIL 7**。
 
+> **2026-12-08 多 PLC 集中监控现场部署**：[`v3.12-多PLC集中监控实现报告`](./08-验证记录/v3.12-多PLC集中监控实现报告.md) + [`v3.12-多PLC现场部署报告`](./08-验证记录/v3.12-多PLC现场部署报告.md)。变更卡 [`v3.12-设备代理状态转发与集中监控`](./02-需求文档/changes/v3.12-设备代理状态转发与集中监控.md)。6 台 ARM32 PLC（192.168.20.123–128）部署「VSOA FULL rtdbd + rtdbd-device-agent」栈，PC 侧 `rtdb_fleet_probe` + FastAPI `/api/fleet` 实测 **5/6 常驻**（`.124` 为不同板型，起共享内存实例后约 1 分钟被板端回收，早于本次部署即已出现同现象，不计入）；代理 token 改文件注入（`--token-ro-file`/`--token-admin-file`），板端 `/proc/<pid>/cmdline` 实测 6/6 不含 token 值。新增部署工具 `scripts/deploy_monitor.py`（deploy/status/verify/stop，`--json` + `--self-test`）与 ON-only 黑盒测试 `tests/integration/test_hc_agent_cli.cpp`。**只读监控栈，未触写权威路径/UDS opcode/共享内存 ABI/角色表**。
+
+> **2026-12-08 远端点位只读视图与集群口径（v3.12.1）**：变更卡 [`v3.12.1-监控台远端点位与集群口径`](./02-需求文档/changes/v3.12.1-监控台远端点位与集群口径.md)（评审通过，[`独立复核`](./03-设计文档/reviews/v3.12.1-监控台远端点位与集群口径-独立复核.md)）；现场取证见部署报告 §9。`/api/points?node=<id|host>` 经设备代理取远端点位（只读），`/api/fleet/nodes` 提供节点目录，`/api/fleet` 新增 `cluster{members,point_total,point_total_capped}`；前端「帧/点」更名「快照帧/点」并新增「成员/点位数」。实测 5 台在线 PLC 各 3 个点位（值/质量与 `point/get` 一致，均未被写入）；集群成员实测 `members=0`（未下发 peers/connector，尚无真集群）。
+
+> **2026-12-08 三个开放 issue 分析与处置**：[`变更卡（快照未注册点 apply 门禁）`](./02-需求文档/changes/v3.12.1-快照未注册点位apply门禁.md)（[`独立复核`](./03-设计文档/reviews/v3.12.1-快照未注册点位apply门禁-独立复核.md)）修复 GitHub [#30](https://github.com/turnarond/InduRTDB/issues/30) 缺陷 2——范围内未注册点写快照成功并推进 epoch，点位后注册后永久失步；TDD 红绿实证、OFF 80/80 + ON 90/90、门禁 ALL GREEN。缺陷 1（`/sync/hello` 顺序）已由 `f1b3d66` 修复；缺陷 3（connector 断连）经 libvsoa 1.9.1 契约核查确认 SDK 不自动重连、属我方 connector 缺口，已由 [`变更卡（connector 断线重连）`](./02-需求文档/changes/v3.12.1-connector断线重连.md)（[`独立复核`](./03-设计文档/reviews/v3.12.1-connector断线重连-独立复核.md)）修复：断连检测→清状态→2s 重建并重发 hello，mock 故障注入修复前 FAIL / 修复后 PASS，TDD 4/4、门禁 ALL GREEN。GitHub [#19](https://github.com/turnarond/InduRTDB/issues/19) 已于 v3.4 T7 修复（`cb7a055`），本轮同步 5 处陈旧文档/注释；GitHub [#4](https://github.com/turnarond/InduRTDB/issues/4) 已由 v3.4 `find_by_name` 交付并关闭。
+
 ## 推荐阅读路径
 
 - **想了解产品** → `01-白皮书/01-产品白皮书` → `01-白皮书/02-用户体验白皮书`
 - **要集成开发** → `05-SDK手册/01-快速入门指南` → `02-开发者指南` → `03-C-API参考手册` → `04-集成指南`
+- **要嵌入 rtdbd 运行时** → `05-SDK手册/06-rtdbd嵌入式运行时指南`（库目标/生命周期/回调/资源预算）
 - **用的是 v1 API** → `05-SDK手册/05-v1到v2迁移指引`（含错误码语义变化与段迁移）
 - **要理解架构** → `03-设计文档/01-概要设计文档` → `02-详细设计文档（LLD）` → `05-读写分离与双通道架构设计` → `04-技术文档`
 - **要贡献代码** → `02-需求文档/02-编码规范` → `06-开发规划/08-功能评审与下一步规划`

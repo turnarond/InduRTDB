@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-08T05:48:12.666692+00:00",
+  "capturedAtNs": 1796708892666691521,
+  "artifacts": [
+    {
+      "path": "v3.12.1-监控台远端点位与集群口径.md",
+      "md5": "ae4af8a1febbbe07f17019fd59cca718",
+      "size": 5075,
+      "mtimeNs": 1796708889043780492,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/fleet_probe.c",
+      "md5": "fbac28d912157fc6afdd158909dc1e1d",
+      "size": 6199,
+      "mtimeNs": 1796699871313083267,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/app.py",
+      "md5": "0df4575bf372d68512ca4a9b7a4c248d",
+      "size": 27906,
+      "mtimeNs": 1796700030839317654,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/README.md",
+      "md5": "116e495cf1e72d32697853448c0d3039",
+      "size": 8105,
+      "mtimeNs": 1796701694255872361,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/App.vue",
+      "md5": "d6b15aa0e7e3789adcb4d20106e567fc",
+      "size": 15271,
+      "mtimeNs": 1796700140941617227,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/api.js",
+      "md5": "dc17e0bdfd97444b75baec8f30b8bbe3",
+      "size": 3825,
+      "mtimeNs": 1796700072184673729,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/components/PointTable.vue",
+      "md5": "6e9da2be4c0870acf53c147b3cdb208b",
+      "size": 4665,
+      "mtimeNs": 1794359236974510716,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/components/FleetView.vue",
+      "md5": "9ab2cbf1ff0c37e7da84d19b4ff0b96a",
+      "size": 5764,
+      "mtimeNs": 1796700494136225204,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/tests/test_fleet_view.py",
+      "md5": "3e57ed138c264f3c965385c9a347f82b",
+      "size": 1650,
+      "mtimeNs": 1796700511205421107,
+      "birthNs": null
+    },
+    {
+      "path": "../../../scripts/check_all.sh",
+      "md5": "1218085066e5a96360646f82d305f491",
+      "size": 7840,
+      "mtimeNs": 1796702384652948332,
+      "birthNs": null
+    }
+  ]
+}

@@ -23,6 +23,10 @@
  * 版本不匹配一律拒绝挂载，绝不按新布局解释旧段。 */
 #define IRT_SHM_VERSION  3u
 
+/* Header.flags 预留特性位（issue #42）：owner 通过 handle 级 detach 保段后置位；
+ * 后续 attach 见到该位即接管 owner 并清位（普通段/迁移段 flags=0 保持旧语义）。 */
+#define IRT_HDR_FLAG_DETACHED 0x00000001u
+
 /* 共享内存头部 (v3.4 布局 v2: 128 字节)
  *
  * 兼容约束：前 44 字节（magic / version / max_points / max_subscribers /

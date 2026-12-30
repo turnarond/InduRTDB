@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-09T06:36:43.699909+00:00",
+  "capturedAtNs": 1796798203699908867,
+  "artifacts": [
+    {
+      "path": "v3.12.1-快照未注册点位apply门禁.md",
+      "md5": "e27c92a33ea37fd2f24b2ae6c8673926",
+      "size": 4802,
+      "mtimeNs": 1796798196246029165,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/cluster/rtdbd_snapshot_apply.c",
+      "md5": "920fb3dfb45be5d76369c115bbadda9c",
+      "size": 2682,
+      "mtimeNs": 1796005279217437004,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/unit/test_c_snapshot_apply.cpp",
+      "md5": "c1764ef9ed3b88c097d10c3e8b011880",
+      "size": 9259,
+      "mtimeNs": 1796005279222974462,
+      "birthNs": null
+    }
+  ]
+}

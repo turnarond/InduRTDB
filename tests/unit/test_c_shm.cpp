@@ -89,6 +89,32 @@ TEST_F(CShmTest, InitZeroSubscribers) {
               + irt_layout_meta_size(16));
 }
 
+TEST_F(CShmTest, AttachRequiresExactCapacities)
+{
+    /* issue #31 缺陷 B：attach 既有段必须 max_points 与 max_subscribers 均严格一致，
+     * 否则 fail-closed 返回 IRT_SHM_ERR_ARG（不得按小尺寸映射后越界访问索引）。 */
+    irt_shm_t owner;
+    std::memset(&owner, 0, sizeof(owner));
+    ASSERT_EQ(irt_shm_init(&owner, "test3cap", 1024, 8), 0);
+
+    irt_shm_t att;
+    std::memset(&att, 0, sizeof(att));
+    EXPECT_EQ(irt_shm_init(&att, "test3cap", 64, 8), IRT_SHM_ERR_ARG);
+    std::memset(&att, 0, sizeof(att));
+    EXPECT_EQ(irt_shm_init(&att, "test3cap", 2048, 8), IRT_SHM_ERR_ARG);
+    std::memset(&att, 0, sizeof(att));
+    EXPECT_EQ(irt_shm_init(&att, "test3cap", 1024, 4), IRT_SHM_ERR_ARG);
+    std::memset(&att, 0, sizeof(att));
+    EXPECT_EQ(irt_shm_init(&att, "test3cap", 1024, 16), IRT_SHM_ERR_ARG);
+
+    std::memset(&att, 0, sizeof(att));
+    ASSERT_EQ(irt_shm_init(&att, "test3cap", 1024, 8), 0);
+    EXPECT_FALSE(irt_shm_is_owner(&att));
+    EXPECT_NE(irt_shm_header(&att), nullptr);
+    irt_shm_shutdown(&att);
+    irt_shm_shutdown(&owner);
+}
+
 TEST_F(CShmTest, TotalSizeFormula) {
     /* 与 v2.x 公式一致 */
     size_t sz = irt_shm_total_size(100, 16);

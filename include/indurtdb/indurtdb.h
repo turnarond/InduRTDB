@@ -285,12 +285,22 @@ typedef struct {
 
 /* 打开/创建一个实例。成功返回 0 并把实例写入 *out;
  * 参数非法 INDURTDB_ERR_ARG; 实例槽位耗尽 INDURTDB_ERR_FULL。
- * 同 instance_id 跨进程仍共享同一段 (与 v1 行为一致)。 */
+ * 同 instance_id 跨进程仍共享同一段 (与 v1 行为一致)。
+ * attach 既有段时请求 max_points 与 max_subscribers 必须均与段内记录严格相等，
+ * 否则 fail-closed 返回 INDURTDB_ERR_ARG 并保留既有段（不按小尺寸重映射、不隐藏旧点）。 */
 int indurtdb_h_open(indurtdb_t** out, const char* instance_id,
                     const indurtdb_cfg_t* cfg);
 /* 关闭实例 (进程本地 detach; owner 进程负责 shm_unlink)。
  * 对同一句柄多次调用安全 (幂等)。 */
 void indurtdb_h_close(indurtdb_t* h);
+/* v3.12.1（issue #42）：脱离实例但保留共享内存段（不 shm_unlink）。
+ * owner 调用时清零 header.owner_pid 并置 IRT_HDR_FLAG_DETACHED（CRC 重封），
+ * 后续 attach 可重新接管所有权并清标记；非 owner 调用（含 fork 后子进程）
+ * 等价于 close，不改写段头。
+ * 句柄释放，对同一句柄再次调用安全（幂等）。
+ * 并发约束：detach 与后续 attach 须由调用方串行（旧句柄释放后新进程再 attach），
+ * 不支持无协调的并发接管。 */
+void indurtdb_h_detach(indurtdb_t* h);
 bool indurtdb_h_is_initialized(const indurtdb_t* h);
 
 int indurtdb_h_write_bool(indurtdb_t* h, uint32_t id, bool value);

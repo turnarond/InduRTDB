@@ -108,7 +108,7 @@ std::string policy_for_self()
 /* 从共享内存侧读取点位（独立于客户端，验证真的落盘） */
 bool shm_read_int32(const std::string& instance, uint32_t id, int32_t* out)
 {
-    if (indurtdb_initialize(instance.c_str(), 64, 4) != 0) return false;
+    if (indurtdb_initialize(instance.c_str(), 64, 128) != 0) return false;
     int32_t v = 0;
     bool ok = (indurtdb_read_int32(id, &v) == 0);
     if (ok && out) *out = v;
@@ -118,7 +118,7 @@ bool shm_read_int32(const std::string& instance, uint32_t id, int32_t* out)
 
 bool shm_read_double(const std::string& instance, uint32_t id, double* out)
 {
-    if (indurtdb_initialize(instance.c_str(), 64, 4) != 0) return false;
+    if (indurtdb_initialize(instance.c_str(), 64, 128) != 0) return false;
     double v = 0;
     bool ok = (indurtdb_read_double(id, &v) == 0);
     if (ok && out) *out = v;
@@ -128,7 +128,7 @@ bool shm_read_double(const std::string& instance, uint32_t id, double* out)
 
 uint64_t shm_source_ts(const std::string& instance, uint32_t id)
 {
-    if (indurtdb_initialize(instance.c_str(), 64, 4) != 0) return 0;
+    if (indurtdb_initialize(instance.c_str(), 64, 128) != 0) return 0;
     indurtdb_point_t p;
     uint64_t ts = 0;
     if (indurtdb_read_point(id, &p) == 0) ts = p.source_timestamp_ns;

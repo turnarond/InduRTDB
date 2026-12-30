@@ -72,7 +72,10 @@ static route_kind_t route_of(const char *bare)
     static const char *const ro[] = {
         "ping", "point/get", "point/batch_read", "caps", "health",
         "point/find_by_name", "point/meta", "point/list", "logs",
-        "subscription/add", "subscription/remove", "subscription/set"
+        "subscription/add", "subscription/remove", "subscription/set",
+        /* 多 PLC 集中监控：只读状态出口，继续走 ROUTE_PLC（plc token + loopback）。 */
+        "stats/snapshot", "stats/sync", "stats/defer",
+        "stats/notify-gate", "stats/notify"
     };
     for (size_t i = 0; i < sizeof(ro)/sizeof(ro[0]); ++i) {
         if (strcmp(bare, ro[i]) == 0) return ROUTE_PLC;
@@ -158,6 +161,15 @@ static int listener_idx_for(rtdbd_device_agent_t *a, vsoa_cli_id_t id)
     return -1; /* 并发 listener 满（第17个） */
 }
 
+/* 只有订阅管理类 URL 需要 per-cli listener 槽位（NOTIFY 定向投递）。
+ * stats/point/logs 等一次性 RPC 不应占槽，否则轮询重连会迅速耗尽 16 个槽。 */
+static bool needs_listener(const char *bare)
+{
+    return strcmp(bare, "subscription/add") == 0 ||
+           strcmp(bare, "subscription/remove") == 0 ||
+           strcmp(bare, "subscription/set") == 0;
+}
+
 /* 对外 server 回调：拷贝 POD、转字节序、登记 pending、异步转发（不阻塞）。 */
 static void on_external_cmd(void *arg, vsoa_server_t *s, vsoa_cli_id_t id,
                             vsoa_header_t *hdr, vsoa_url_t *url, vsoa_payload_t *pl)
@@ -184,14 +196,18 @@ static void on_external_cmd(void *arg, vsoa_server_t *s, vsoa_cli_id_t id,
         return;
     }
 
-    /* listener 映射（u-E：并发上限 16，第 17 个拒绝）。 */
-    int lidx = listener_idx_for(a, id);
-    if (lidx < 0) {
-        a->stats.denied++;
-        pending_reply(a, id, hdr ? ntohl(hdr->seqno) : 0u,
-                      hdr ? ntohs(hdr->tunid) : 0u,
-                      (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_DENIED), NULL, 0u);
-        return;
+    /* 仅订阅管理 URL 分配 listener 槽位；stats/只读 RPC 直接透传，避免
+     * 轮询客户端不断重连时耗尽 RTDBD_AGENT_LISTENER_MAX。 */
+    int lidx = -1;
+    if (needs_listener(bare)) {
+        lidx = listener_idx_for(a, id);
+        if (lidx < 0) {
+            a->stats.denied++;
+            pending_reply(a, id, hdr ? ntohl(hdr->seqno) : 0u,
+                          hdr ? ntohs(hdr->tunid) : 0u,
+                          (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_DENIED), NULL, 0u);
+            return;
+        }
     }
     /* 订阅管理 URL：更新 per-listener 订阅集 + 引用计数（RBE 适配层）。
      * 首个 listener 订阅点 → 向上游订阅；最后 listener 退订 → 向上游退订。
@@ -257,7 +273,10 @@ static const char *const AGENT_LISTEN_URLS[] = {
     "/indurtdb/v1/point/find_by_name", "/indurtdb/v1/point/meta",
     "/indurtdb/v1/point/list", "/indurtdb/v1/logs",
     "/indurtdb/v1/subscription/add", "/indurtdb/v1/subscription/remove",
-    "/indurtdb/v1/subscription/set", "/indurtdb/v1/sync/peers/get"
+    "/indurtdb/v1/subscription/set", "/indurtdb/v1/sync/peers/get",
+    "/indurtdb/v1/stats/snapshot", "/indurtdb/v1/stats/sync",
+    "/indurtdb/v1/stats/defer", "/indurtdb/v1/stats/notify-gate",
+    "/indurtdb/v1/stats/notify"
 };
 
 /* hello POD（与 vsoa_adapter.h 同构，避免引入整个 adapter 头）。 */

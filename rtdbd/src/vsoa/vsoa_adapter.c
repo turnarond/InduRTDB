@@ -71,6 +71,9 @@ typedef struct {
     bool                   used;
     rtdbd_session_t        session;
     rtdbd_sync_peer_state_t sync_state;
+    /* issue #36：全量拉取会话钉住的 epoch（page 0 定值、后续页回放；
+     * 0=无进行中的拉取）。断链清零，防 cli_id 复用串台。 */
+    uint64_t               pull_epoch_pin;
 } rtdbd_vsoa_cli_entry_t;
 
 struct rtdbd_vsoa_adapter {
@@ -106,6 +109,11 @@ struct rtdbd_vsoa_adapter {
     /* h-C 前置：只读 URL 数据源（rtdbd main 注入；未注入回 NOT_IMPLEMENTED）。 */
     const irt_logbuf_t *readonly_logbuf;
     uint32_t            readonly_max_points;
+    /* kind==4 全量快照源：命名点 id 缓存（page 0 重建，后续页复用）。 */
+    uint32_t           *snap_ids;
+    uint32_t            snap_ids_cap;
+    uint32_t            snap_ids_n;
+    bool                snap_ids_valid;
     /* 回调内使用的响应缓冲：SDK 规定 payload 在回调返回后失效，故必须自备。 */
     uint8_t            resp[RTDBD_VSOA_RESP_MAX];
     rtdbd_vsoa_mode_t  mode; /* S2c：FULL / SYNC_ONLY，决定 URL 注册面 */
@@ -273,6 +281,7 @@ static void vsoa_on_cli(void *arg, vsoa_server_t *server, vsoa_cli_id_t id, bool
             }
             a->cli[i].id = id;
             a->cli[i].used = true;
+            a->cli[i].pull_epoch_pin = 0u;
             a->cli[i].session.cred.uid = a->default_uid;
             a->cli[i].session.cred.cred_ok = (a->default_uid != 0);
             return;
@@ -303,6 +312,7 @@ static void vsoa_on_cli(void *arg, vsoa_server_t *server, vsoa_cli_id_t id, bool
                     memset(&a->wait_ctx[k], 0, sizeof(a->wait_ctx[k]));
                 }
             }
+            a->cli[i].pull_epoch_pin = 0u;
             a->cli[i].used = false;
             a->cli[i].id = 0;
             return;
@@ -385,6 +395,10 @@ static uint16_t vsoa_hello(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
     return RTDBD_ST_OK;
 }
 
+/* issue #42 评审 P2：/session/rebind 订阅 ID 缓冲改为静态复用，避免 40KB 栈帧
+ * （运行时单线程串行调用；与 UDS 侧 g_uds_restore_ids 同策略）。 */
+static uint32_t g_vsoa_rebind_ids[RTDBD_SUB_MAX];
+
 /* h-A：/session/rebind —— 重连后回传 session_id，服务端按快照恢复订阅点集。
  * 须已 hello（cred_ok）；身份字段取当前会话（每次 hello 重建），与快照记录
  * 比对一致（纵深防御）才恢复；成功后消费快照（remove 防重复恢复）。 */
@@ -414,12 +428,12 @@ static uint16_t vsoa_session_rebind(rtdbd_vsoa_adapter_t *a, vsoa_cli_id_t id,
                        sess->service_id);
     }
 
-    uint32_t ids[RTDBD_SUB_MAX];
     uint32_t n = 0u;
-    if (!rtdbd_sub_snapshot_load(rb.session_id, &ident, ids, RTDBD_SUB_MAX, &n)) {
+    if (!rtdbd_sub_snapshot_load(rb.session_id, &ident, g_vsoa_rebind_ids,
+                                 RTDBD_SUB_MAX, &n)) {
         return RTDBD_ST_NOT_FOUND; /* 未命中/身份不符/超容量：显式失败，不误装 */
     }
-    if (!rtdbd_session_install_subs(sess, ids, n)) {
+    if (!rtdbd_session_install_subs(sess, g_vsoa_rebind_ids, n)) {
         return RTDBD_ST_INTERNAL;
     }
     (void)rtdbd_sub_snapshot_remove(rb.session_id);
@@ -459,7 +473,8 @@ static bool vsoa_rbe_decide(void *ctx, rtdbd_session_t *s, uint32_t point_id)
  * 门控 + 计数走 session 层传输无关纯函数，adapter 全局计数由本循环推进。 */
 static void vsoa_notify_dispatch(rtdbd_vsoa_adapter_t *a,
                                  const rtdbd_write_req_t *w,
-                                 const indurtdb_meta_t *meta)
+                                 const indurtdb_meta_t *meta,
+                                 bool record_latency)
 {
     if (!a || !a->server || !w) {
         return;
@@ -499,8 +514,9 @@ static void vsoa_notify_dispatch(rtdbd_vsoa_adapter_t *a,
         pl.data = &nt;
         pl.data_len = sizeof(nt);
         (void)vsoa_server_cli_datagram(a->server, a->cli[i].id, &url, &pl);
-        /* S4：实际发出的 NOTIFY 打 t1（两层 guard 之后；每客户端一样本，共用同 t0）。 */
-        (void)rtdbd_notify_latency_t1(w->point_id);
+        /* S4：实际发出的 NOTIFY 打 t1（两层 guard 之后；每客户端一样本，共用同 t0）。
+         * issue #44：宿主 embed 写没有 VSOA 写 t0，record_latency=false 避免污染统计。 */
+        if (record_latency) (void)rtdbd_notify_latency_t1(w->point_id);
     }
 }
 
@@ -592,24 +608,58 @@ static bool sync_gate_allowed(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
     return true;
 }
 
-/* 本机 digest：枚举已注册点 → S1 rtdbd_digest_compute（复用 S1 纯函数）。 */
+/* issue #31：同步扫描容量口径。生产注入 max_points；测试/未注入时采用与
+ * /sync/snapshot/full 相同的 512×512 上界，避免静默截断到 512。 */
+static uint32_t sync_scan_max_points(const rtdbd_vsoa_adapter_t *a)
+{
+    if (a && a->readonly_max_points) return a->readonly_max_points;
+    return RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS;
+}
+
+/* issue #31：命名点 id 缓存（/sync/snapshot 与 /sync/snapshot/full 共用）。
+ * page 0 或缓存未建/扩容时重建；按 pid 升序记录已注册命名点 id。
+ * 返回 false 表示内存分配失败（调用方回 INTERNAL）。 */
+static bool adapter_snap_ids_ensure(rtdbd_vsoa_adapter_t *a, uint32_t maxp,
+                                    bool force_rebuild)
+{
+    if (!a->snap_ids || a->snap_ids_cap < maxp) {
+        uint32_t *ids = (uint32_t *)realloc(a->snap_ids, (size_t)maxp * sizeof(uint32_t));
+        if (!ids) return false;
+        a->snap_ids = ids;
+        a->snap_ids_cap = maxp;
+        a->snap_ids_valid = false;
+    }
+    if (force_rebuild || !a->snap_ids_valid) {
+        uint32_t n = 0u;
+        for (uint32_t pid = 0; pid < maxp; ++pid) {
+            indurtdb_point_t pt;
+            if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
+            if (pt.name[0] == '\0') continue;
+            a->snap_ids[n++] = pid;
+        }
+        a->snap_ids_n = n;
+        a->snap_ids_valid = true;
+    }
+    return true;
+}
+
+/* 本机 digest：流式遍历全部已注册命名点（issue #31，不截断 512）→ 增量 S1 摘要。 */
 static void sync_local_digest(rtdbd_vsoa_adapter_t *a, uint64_t *sh, uint64_t *vd,
                               uint32_t *np)
 {
     *sh = 0u; *vd = 0u; *np = 0u;
     if (!a->handle) return;
-    static indurtdb_point_t pts[512];
-    uint32_t n = 0u;
-    uint32_t maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
-    if (maxp > 512u) maxp = 512u;
-    for (uint32_t id = 0; id < maxp && n < 512u; ++id) {
+    rtdbd_digest_ctx_t ctx;
+    rtdbd_digest_init(&ctx);
+    const uint32_t maxp = sync_scan_max_points(a);
+    for (uint32_t id = 0; id < maxp; ++id) {
         indurtdb_point_t pt;
         if (indurtdb_h_read_point(a->handle, id, &pt) != 0) continue;
         if (pt.name[0] == '\0') continue;
-        pts[n++] = pt;
+        rtdbd_digest_update(&ctx, &pt);
     }
     rtdbd_digest_t d;
-    if (rtdbd_digest_compute(pts, n, &d)) {
+    if (rtdbd_digest_finalize(&ctx, &d)) {
         *sh = d.struct_hash; *vd = d.value_digest; *np = d.n_points;
     }
 }
@@ -699,48 +749,43 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
             (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
         return;
     }
-    if (kind == 1) { /* /sync/snapshot：header→param、点位数组→data */
+    if (kind == 1) { /* /sync/snapshot：header→param、点位数组→data（全量分页，issue #31） */
         rtdbd_sync_snapshot_req_t rq;
         memcpy(&rq, req, sizeof(rq));
         uint32_t cap = rtdbd_sync_page_capacity(rq.page_size);
-        uint32_t n_all = 0u;
-        /* 计算总点数（枚举已注册点；total_pages 漂移留 S3 seqlock） */
-        {
-            rtdbd_digest_t dummy;
-            static indurtdb_point_t pts[512];
-            uint32_t n = 0u, maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
-            if (maxp > 512u) maxp = 512u;
-            for (uint32_t pid = 0; pid < maxp && n < 512u; ++pid) {
-                indurtdb_point_t pt;
-                if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
-                if (pt.name[0] == '\0') continue;
-                pts[n++] = pt;
-            }
-            (void)rtdbd_digest_compute(pts, n, &dummy);
-            n_all = n;
+        const uint32_t maxp = sync_scan_max_points(a);
+        if (!adapter_snap_ids_ensure(a, maxp, rq.page_index == 0u)) {
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
+            return;
         }
+        uint32_t n_all = a->snap_ids_n;
         rtdbd_sync_snapshot_resp_t hp;
         memset(&hp, 0, sizeof(hp));
         hp.page_index = rq.page_index;
         hp.total_pages = rtdbd_sync_page_count(n_all, cap);
-        uint32_t start = rq.page_index * cap;
-        uint32_t n = (start < n_all && cap > 0u) ? (n_all - start < cap ? n_all - start : cap) : 0u;
-        hp.n_points = n;
-        out.param = (char *)a->resp; out.param_len = sizeof(hp);
-        memcpy(a->resp, &hp, sizeof(hp));
+        const uint64_t start64 = (uint64_t)rq.page_index * (uint64_t)cap;
+        uint32_t n = 0u;
+        if (cap > 0u && start64 < n_all) {
+            const uint32_t remain = n_all - (uint32_t)start64;
+            n = remain < cap ? remain : cap;
+        }
+        static indurtdb_point_t pts[RTDBD_SYNC_APPLY_MAX_POINTS];
+        uint32_t k = 0u;
         if (n > 0u) {
-            static indurtdb_point_t pts[512];
-            uint32_t k = 0u, maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
-            if (maxp > 512u) maxp = 512u;
-            for (uint32_t pid = 0; pid < maxp && k < 512u; ++pid) {
+            for (uint32_t i = 0u; i < n; ++i) {
+                const uint32_t pid = a->snap_ids[(uint32_t)start64 + i];
                 indurtdb_point_t pt;
                 if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
-                if (pt.name[0] == '\0') continue;
-                if (pid < start) continue;
-                if (k >= n) break;
+                if (pt.name[0] == '\0') continue; /* 页间删除的点：不返回空名槽 */
                 pts[k++] = pt;
             }
-            out.data = (uint8_t *)pts; out.data_len = (size_t)n * sizeof(indurtdb_point_t);
+        }
+        hp.n_points = k;
+        out.param = (char *)a->resp; out.param_len = sizeof(hp);
+        memcpy(a->resp, &hp, sizeof(hp));
+        if (k > 0u) {
+            out.data = (uint8_t *)pts; out.data_len = (size_t)k * sizeof(indurtdb_point_t);
         }
         (void)vsoa_server_cli_reply(server, id,
             (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
@@ -750,39 +795,64 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         rtdbd_sync_snapshot_req_t rq;
         memcpy(&rq, req, sizeof(rq));
         uint32_t cap = rtdbd_sync_page_capacity(rq.page_size);
-        /* T4a/P3：全量快照源扩容到 100k 点（每页仍 ≤63 点/8192B）。 */
-        static indurtdb_point_t pts[100000u];
-        static uint32_t ids[100000u];
-        uint32_t n_all = 0u, maxp = a->readonly_max_points ? a->readonly_max_points : 100000u;
-        if (maxp > 100000u) maxp = 100000u;
-        for (uint32_t pid = 0; pid < maxp && n_all < 100000u; ++pid) {
+        /* m580cn patch (fix/snapshot-over-100k, f9c8e64/d6602af)：page-0 id 缓存 + 按页只读，
+         * 全量快照 >10 万点；上游合并后清理。issue #31：与旧 /sync/snapshot 共用缓存 helper。 */
+        const uint32_t maxp = sync_scan_max_points(a);
+        if (!adapter_snap_ids_ensure(a, maxp, rq.page_index == 0u)) {
+            (void)vsoa_server_cli_reply(server, id,
+                (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
+            return;
+        }
+        uint32_t total_pages = rtdbd_sync_page_count(a->snap_ids_n, cap);
+        const uint64_t start64 = (uint64_t)rq.page_index * (uint64_t)cap;
+        uint32_t n_req = 0u;
+        if (cap > 0u && start64 < a->snap_ids_n) {
+            const uint32_t remain = a->snap_ids_n - (uint32_t)start64;
+            n_req = remain < cap ? remain : cap;
+        }
+        static indurtdb_point_t page_pts[RTDBD_SYNC_APPLY_MAX_POINTS];
+        uint32_t k = 0u;
+        rtdbd_sync_snapshot_apply_hdr_t hp;
+        memset(&hp, 0, sizeof(hp));
+        /* issue #36：page 0 钉住本次拉取的 epoch，后续页回放该值。源端拉取
+         * 期间的本地写会推进 current，但本组页 epoch 保持一致，接收端
+         * (epoch,total_pages,node_id) 判据不再把整次拉取重置回 page 0。
+         * 代价：完成后的 applied epoch 可能落后于源端 current，下一轮 refresh
+         * 会因 winner>current 再拉一次（方向正确、不丢更新窗口）。 */
+        rtdbd_vsoa_cli_entry_t *ce = cli_entry_for(a, id);
+        const uint64_t page_epoch =
+            ce ? rtdbd_pull_epoch_pin(&ce->pull_epoch_pin, rq.page_index,
+                                      rtdbd_epoch_current())
+               : rtdbd_epoch_current();
+        hp.epoch = page_epoch;
+        const char *ln = sync_local_node_id(a, s);
+        if (ln) { size_t lk = strlen(ln); if (lk >= sizeof(hp.node_id)) lk = sizeof(hp.node_id) - 1u;
+                  memcpy(hp.node_id, ln, lk); }
+        /* 逐点读成功且仍为命名点才计入（页间删除/结构变化时不错位、不越界、不返回空名槽）。
+         * 用 memcpy 写 param 尾部 ids，避免非 4 字节对齐强转（UBSan）。 */
+        uint8_t *ids_out = a->resp + sizeof(hp);
+        for (uint32_t i = 0; i < n_req; ++i) {
+            uint32_t pid = a->snap_ids[(uint32_t)start64 + i];
             indurtdb_point_t pt;
             if (indurtdb_h_read_point(a->handle, pid, &pt) != 0) continue;
             if (pt.name[0] == '\0') continue;
-            ids[n_all] = pid; pts[n_all] = pt; ++n_all;
+            memcpy(ids_out + (size_t)k * sizeof(uint32_t), &pid, sizeof(pid));
+            page_pts[k] = pt;
+            ++k;
         }
-        uint32_t total_pages = rtdbd_sync_page_count(n_all, cap);
-        uint32_t start = rq.page_index * cap;
-        uint32_t n = (start < n_all && cap > 0u) ? (n_all - start < cap ? n_all - start : cap) : 0u;
-        rtdbd_sync_snapshot_apply_hdr_t hp;
-        memset(&hp, 0, sizeof(hp));
-        hp.epoch = rtdbd_epoch_current();
-        const char *ln = sync_local_node_id(a, s);
-        if (ln) { size_t k = strlen(ln); if (k >= sizeof(hp.node_id)) k = sizeof(hp.node_id) - 1u;
-                  memcpy(hp.node_id, ln, k); }
-        hp.total_pages = total_pages; hp.page_index = rq.page_index; hp.n_points = n;
+        hp.total_pages = total_pages; hp.page_index = rq.page_index; hp.n_points = k;
         out.param = (char *)a->resp;
-        out.param_len = sizeof(hp) + (size_t)n * sizeof(uint32_t);
-        if (out.param_len > RTDBD_VSOA_RESP_MAX) {
+        out.param_len = sizeof(hp) + (size_t)k * sizeof(uint32_t);
+        if (out.param_len > RTDBD_VSOA_RESP_MAX || k > RTDBD_SYNC_APPLY_MAX_POINTS) {
             (void)vsoa_server_cli_reply(server, id,
                 (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_INTERNAL), seq, tun, &out);
             return;
         }
         memcpy(a->resp, &hp, sizeof(hp));
-        memcpy(a->resp + sizeof(hp), &ids[start], (size_t)n * sizeof(uint32_t));
-        if (n > 0u) {
-            out.data = (uint8_t *)&pts[start]; out.data_len = (size_t)n * sizeof(indurtdb_point_t);
-            rtdbd_stats_note_snapshot_frame(n, (uint32_t)out.data_len); /* T4a/P3 */
+        if (k > 0u) {
+            out.data = (uint8_t *)page_pts;
+            out.data_len = (size_t)k * sizeof(indurtdb_point_t);
+            rtdbd_stats_note_snapshot_frame(k, (uint32_t)out.data_len); /* T4a/P3 */
         }
         (void)vsoa_server_cli_reply(server, id,
             (uint8_t)rtdbd_st_to_vsoa_status(RTDBD_ST_OK), seq, tun, &out);
@@ -801,7 +871,7 @@ static void vsoa_sync_handle(rtdbd_vsoa_adapter_t *a, vsoa_server_t *server,
         static rtdbd_sync_delta_rec_t recs[64];
         uint64_t applied = rq.from_offset;
         bool more = false;
-        uint32_t maxp = a->readonly_max_points ? a->readonly_max_points : 512u;
+        const uint32_t maxp = sync_scan_max_points(a);
         uint32_t n = rtdbd_sync_delta_scan(a->handle, maxp, rq.from_offset, rq.max_records,
                                            rtdbd_epoch_current(), sync_local_node_id(a, s),
                                            0u, recs, 64u, &applied, &more);
@@ -1299,7 +1369,7 @@ static void vsoa_on_cmd(void *arg, vsoa_server_t *server, vsoa_cli_id_t id,
                 }
                 /* 变更通知：逐连接**定向**投递（§8.3-5，禁用 publish / quick）。
                  * 帧内容与 RBE 门控走共享语义（两端一致），投递机制属传输层。 */
-                vsoa_notify_dispatch(a, &wreq, &wmeta);
+                vsoa_notify_dispatch(a, &wreq, &wmeta, true);
             }
         }
     } else if (a->handler.handle) {
@@ -1546,6 +1616,14 @@ void rtdbd_vsoa_adapter_destroy(rtdbd_vsoa_adapter_t *a)
     if (a->server) {
         vsoa_server_close(a->server);
     }
+    /* issue #42：释放各连接会话订阅表（W1 报告 adapter_destroy 泄漏；旧实现漏 free）。 */
+    for (uint32_t i = 0; i < RTDBD_VSOA_MAX_CLI; ++i) {
+        if (a->cli[i].used) {
+            rtdbd_session_free(&a->cli[i].session);
+            a->cli[i].used = false;
+        }
+    }
+    free(a->snap_ids);
     free(a);
 }
 
@@ -1607,6 +1685,14 @@ void rtdbd_vsoa_adapter_input(rtdbd_vsoa_adapter_t *a, const void *rfds)
 uint16_t rtdbd_vsoa_adapter_port(const rtdbd_vsoa_adapter_t *a)
 {
     return a ? a->port : 0u;
+}
+
+void rtdbd_vsoa_adapter_notify_write(rtdbd_vsoa_adapter_t *a,
+                                     const rtdbd_write_req_t *w,
+                                     const indurtdb_meta_t *meta)
+{
+    /* 宿主 embed 写无 VSOA 写 t0：投递 NOTIFY 但不记录 VSOA S4 延迟样本。 */
+    vsoa_notify_dispatch(a, w, meta, false);
 }
 
 rtdbd_notify_counters_t rtdbd_vsoa_adapter_notify_counters(const rtdbd_vsoa_adapter_t *a)

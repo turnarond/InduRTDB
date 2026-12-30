@@ -138,12 +138,24 @@ TEST(SyncWatermark, EpochSidecarFormatParse)
     EXPECT_GT(n, 0u);
     char inst[32] = {0}, node[64] = {0};
     uint64_t epoch = 0u, created = 0u;
-    ASSERT_TRUE(rtdbd_epoch_file_parse(buf, inst, sizeof(inst), &epoch, node, sizeof(node), &created));
+    uint32_t fmt = 0u;
+    ASSERT_TRUE(rtdbd_epoch_file_parse(buf, inst, sizeof(inst), &epoch, &fmt,
+                                       node, sizeof(node), &created));
     EXPECT_STREQ(inst, "s5");
     EXPECT_EQ(epoch, 7u);
+    EXPECT_EQ(fmt, RTDBD_EPOCH_FILE_FMT_COMPOSITE); /* 新格式显式标记 */
     EXPECT_STREQ(node, "node-123");
     EXPECT_EQ(created, 1234567890u);
-    EXPECT_FALSE(rtdbd_epoch_file_parse("garbage", inst, sizeof(inst), &epoch, node, sizeof(node), &created));
+
+    /* 旧格式（无 fmt 字段）→ fmt=1（纯序号），供恢复时 rebase。 */
+    ASSERT_TRUE(rtdbd_epoch_file_parse(
+        "instance=s5 epoch=7 node=node-123 created_ns=123",
+        inst, sizeof(inst), &epoch, &fmt, node, sizeof(node), &created));
+    EXPECT_EQ(fmt, RTDBD_EPOCH_FILE_FMT_LEGACY);
+    EXPECT_EQ(epoch, 7u);
+
+    EXPECT_FALSE(rtdbd_epoch_file_parse("garbage", inst, sizeof(inst), &epoch, &fmt,
+                                        node, sizeof(node), &created));
 }
 
 TEST(SyncWatermark, EpochRestoreAllowed)

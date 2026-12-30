@@ -97,6 +97,34 @@ TEST(RtdbdDigest, TypeSpecificBytesStable)
     EXPECT_EQ(da.value_digest, db.value_digest);
 }
 
+TEST(RtdbdDigest, IncrementalMatchesBatch)
+{
+    indurtdb_point_t p[3];
+    make_point(&p[0], 1, "alpha", INDURTDB_TYPE_INT32, 10, 0);
+    make_point(&p[1], 2, "beta", INDURTDB_TYPE_DOUBLE, 0, 3.14);
+    make_point(&p[2], 3, "gamma", INDURTDB_TYPE_STRING, 0, 0);
+
+    rtdbd_digest_ctx_t ctx;
+    rtdbd_digest_init(&ctx);
+    rtdbd_digest_update(&ctx, &p[0]);
+    rtdbd_digest_update(&ctx, &p[2]);
+    rtdbd_digest_update(&ctx, &p[1]);
+    rtdbd_digest_t inc, batch;
+    ASSERT_TRUE(rtdbd_digest_finalize(&ctx, &inc));
+    ASSERT_TRUE(rtdbd_digest_compute(p, 3, &batch));
+    EXPECT_TRUE(rtdbd_digest_equal(&inc, &batch));
+    EXPECT_STREQ(inc.hex, batch.hex);
+
+    rtdbd_digest_ctx_t empty;
+    rtdbd_digest_init(&empty);
+    rtdbd_digest_t de, be;
+    ASSERT_TRUE(rtdbd_digest_finalize(&empty, &de));
+    ASSERT_TRUE(rtdbd_digest_compute(nullptr, 0, &be));
+    EXPECT_TRUE(rtdbd_digest_equal(&de, &be));
+    EXPECT_STREQ(de.hex, be.hex);
+    EXPECT_EQ(de.n_points, 0u);
+}
+
 TEST(RtdbdDigest, EqualAndHex)
 {
     indurtdb_point_t p[1];

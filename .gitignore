@@ -161,6 +161,8 @@ demo/demo
 !docs/03-设计文档/reviews/*-conditions.json
 !docs/03-设计文档/reviews/v3.12-条件闭环台账.json
 !docs/08-验证记录/v3.12-B段数字落库.json
+# 多 PLC 集中监控现场部署原始证据（板端状态 / 监控接口响应 / 板卡自重启观测）
+!docs/08-验证记录/arm32-monitor-deploy/*.json
 
 # 工具产物
 .omc/

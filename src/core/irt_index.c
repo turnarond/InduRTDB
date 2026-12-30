@@ -38,7 +38,9 @@ int irt_index_bind(irt_index_t* ix, const irt_shm_t* s)
     if (!hdr || hdr->off_index == 0) return INDURTDB_ERR_ARG;
 
     ix->slots    = (irt_index_slot_t*)((char*)s->base + hdr->off_index);
-    ix->capacity = irt_layout_buckets(s->max_points);
+    /* issue #31：桶数一律以段头容量为准（attach 已校验与请求容量相等，此处再收口
+     * 为单一真源，避免调用方字段与段内布局漂移）。 */
+    ix->capacity = irt_layout_buckets(hdr->max_points);
     ix->mask     = ix->capacity - 1u;
     return 0;
 }

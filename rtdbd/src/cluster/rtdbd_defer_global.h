@@ -15,6 +15,8 @@ extern "C" {
 #endif
 
 rtdbd_defer_queue_t *rtdbd_defer_global(void);
+/** issue #42：运行时 stop/start 复位。 */
+void rtdbd_defer_reset(void);
 
 #ifdef __cplusplus
 }

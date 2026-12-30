@@ -19,6 +19,8 @@ extern "C" {
 
 /* 进程级成员表（静态存储期零初始化等价 init）。 */
 rtdbd_peer_table_t *rtdbd_peers_global(void);
+/** issue #42：运行时 stop/start 复位（成员表/self/boot_id/local_offset）。 */
+void rtdbd_peers_reset(void);
 
 /* 本节点地址；空串表示未配置 → 不做「拒绝自地址」校验。 */
 const char *rtdbd_peers_self_addr(void);

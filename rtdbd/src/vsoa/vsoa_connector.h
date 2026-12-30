@@ -46,6 +46,14 @@ typedef struct rtdbd_peer_digest {
     bool     valid;
 } rtdbd_peer_digest_t;
 
+/* v3.12.1 issue #30 缺陷3：断连判定与清理纯逻辑（无 SDK 依赖，OFF 构建可直测）。
+ * libvsoa 1.9.1 在 input_fds 检测断连时先置 connected=false 再返回 false；
+ * 只有两个信号同时为假才判为断连，避免瞬时读错误引发重建抖动。 */
+bool rtdbd_connector_disconnect_should_rebuild(bool input_ok, bool sdk_connected);
+void rtdbd_connector_disconnect_reset(uint8_t *hello_ok,
+                                      rtdbd_peer_digest_t *peer_state,
+                                      uint64_t *last_sync_hello_ns);
+
 /** 入站 apply 单页判据：header 长度、total_pages ≤ 8、page_index < total_pages、
  *  n_points ≤ 63；不满足返回 false。 */
 bool rtdbd_connector_apply_page_valid(const void *hdr, size_t hdr_len);
@@ -60,6 +68,8 @@ typedef struct rtdbd_connector rtdbd_connector_t;
 rtdbd_connector_t *rtdbd_connector_create(const rtdbd_connector_peer_t *peers, uint32_t n,
                                            const char *token, const char *service_id);
 void rtdbd_connector_destroy(rtdbd_connector_t *c);
+/** issue #42：运行时 stop/start 复位拉取在途/IPC 全局态。 */
+void rtdbd_connector_reset_state(void);
 /** 第 idx 个 peer 的通用 hello 是否已成功（0x80）。 */
 bool rtdbd_connector_hello_ok(rtdbd_connector_t *c, uint32_t idx);
 /** 发 /sync/hello 出站并解析回包到 peer_state（通用 hello 成功后调用）。 */
@@ -85,6 +95,10 @@ bool rtdbd_connector_pull_window_open(const rtdbd_connector_t *c, uint32_t max_p
 bool rtdbd_connector_pull_in_flight(const rtdbd_connector_t *c);
 uint64_t rtdbd_connector_pull_epoch(const rtdbd_connector_t *c);
 uint32_t rtdbd_connector_pull_next_page(const rtdbd_connector_t *c);
+/* issue #38：拉取停滞看门狗。页进度（发送/响应）超过 timeout 无更新 → 丢弃本次
+ * 拉取状态，下一轮从 page 0 重试；返回 true 表示已重置。默认 5s。 */
+#define RTDBD_PULL_STALL_TIMEOUT_NS (5ull * 1000000000ull)
+bool rtdbd_connector_pull_watchdog(rtdbd_connector_t *c, uint64_t timeout_ns);
 int  rtdbd_connector_fds(rtdbd_connector_t *c, fd_set *rfds); /* 返回并入 fd 数 */
 void rtdbd_connector_input(rtdbd_connector_t *c, const fd_set *rfds);
 

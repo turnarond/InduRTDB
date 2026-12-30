@@ -1,0 +1,104 @@
+[
+  {
+    "error": "EOFError: telnet connection closed",
+    "pc_time": "12:19:46"
+  },
+  {
+    "procs": [
+      "----------------",
+      "nxtSRT61499N.syn.arm",
+      "UAO-IODriver",
+      "vplc_config",
+      "UAO-IODriver",
+      "led_run_check"
+    ],
+    "raw_ps": "ps -e\n\n      NAME            FATHER      STAT  PID   GRP    MEMORY    UID   GID   USER\n---------------- ---------------- ---- ----- ----- ---------- ----- ----- ------\nkernel           <orphan>         R        0     0        0KB     0     0 root\nnxtSRT61499N.syn.arm <orphan>         R        5     5    10776KB     0     0 root\nUAO-IODriver     <orphan>         R        4     4    31124KB     0     0 root\nvplc_config      <orphan>         R        3     3    12372KB     0     0 root\nUAO-IODriver     <orphan>         R        2     2    32020KB     0     0 root\nled_run_check    <orphan>         R        1     1      344KB     0     0 root\n\ntotal vprocess: 6\n[root@sylixos:/root]#",
+    "raw_date": "date\nWed Nov 20 20:51:42 2075\n[root@sylixos:/root]#",
+    "raw_shm": "ls /dev/shm\n[root@sylixos:/root]#",
+    "pc_time": "12:20:37"
+  },
+  {
+    "procs": [
+      "----------------",
+      "nxtSRT61499N.syn.arm",
+      "UAO-IODriver",
+      "vplc_config",
+      "UAO-IODriver",
+      "led_run_check"
+    ],
+    "raw_ps": "ps -e\n\n      NAME            FATHER      STAT  PID   GRP    MEMORY    UID   GID   USER\n---------------- ---------------- ---- ----- ----- ---------- ----- ----- ------\nkernel           <orphan>         R        0     0        0KB     0     0 root\nnxtSRT61499N.syn.arm <orphan>         R        5     5    10776KB     0     0 root\nUAO-IODriver     <orphan>         R        4     4    31124KB     0     0 root\nvplc_config      <orphan>         R        3     3    12372KB     0     0 root\nUAO-IODriver     <orphan>         R        2     2    32020KB     0     0 root\nled_run_check    <orphan>         R        1     1      344KB     0     0 root\n\ntotal vprocess: 6\n[root@sylixos:/root]#",
+    "raw_date": "date\nWed Nov 20 20:52:32 2075\n[root@sylixos:/root]#",
+    "raw_shm": "ls /dev/shm\n[root@sylixos:/root]#",
+    "pc_time": "12:21:27"
+  },
+  {
+    "procs": [
+      "----------------",
+      "nxtSRT61499N.syn.arm",
+      "UAO-IODriver",
+      "vplc_config",
+      "UAO-IODriver",
+      "led_run_check"
+    ],
+    "raw_ps": "ps -e\n\n      NAME            FATHER      STAT  PID   GRP    MEMORY    UID   GID   USER\n---------------- ---------------- ---- ----- ----- ---------- ----- ----- ------\nkernel           <orphan>         R        0     0        0KB     0     0 root\nnxtSRT61499N.syn.arm <orphan>         R        5     5    10776KB     0     0 root\nUAO-IODriver     <orphan>         R        4     4    31124KB     0     0 root\nvplc_config      <orphan>         R        3     3    12372KB     0     0 root\nUAO-IODriver     <orphan>         R        2     2    32020KB     0     0 root\nled_run_check    <orphan>         R        1     1      344KB     0     0 root\n\ntotal vprocess: 6\n[root@sylixos:/root]#",
+    "raw_date": "date\nWed Nov 20 20:53:22 2075\n[root@sylixos:/root]#",
+    "raw_shm": "ls /dev/shm\n[root@sylixos:/root]#",
+    "pc_time": "12:22:17"
+  },
+  {
+    "procs": [
+      "----------------",
+      "nxtSRT61499N.syn.arm",
+      "UAO-IODriver",
+      "vplc_config",
+      "UAO-IODriver",
+      "led_run_check"
+    ],
+    "raw_ps": "ps -e\n\n      NAME            FATHER      STAT  PID   GRP    MEMORY    UID   GID   USER\n---------------- ---------------- ---- ----- ----- ---------- ----- ----- ------\nkernel           <orphan>         R        0     0        0KB     0     0 root\nnxtSRT61499N.syn.arm <orphan>         R        5     5    10776KB     0     0 root\nUAO-IODriver     <orphan>         R        4     4    31124KB     0     0 root\nvplc_config      <orphan>         R        3     3    12372KB     0     0 root\nUAO-IODriver     <orphan>         R        2     2    32020KB     0     0 root\nled_run_check    <orphan>         R        1     1      344KB     0     0 root\n\ntotal vprocess: 6\n[root@sylixos:/root]#",
+    "raw_date": "date\nWed Nov 20 20:54:12 2075\n[root@sylixos:/root]#",
+    "raw_shm": "ls /dev/shm\n[root@sylixos:/root]#",
+    "pc_time": "12:23:08"
+  },
+  {
+    "procs": [
+      "----------------",
+      "nxtSRT61499N.syn.arm",
+      "UAO-IODriver",
+      "vplc_config",
+      "UAO-IODriver",
+      "led_run_check"
+    ],
+    "raw_ps": "ps -e\n\n      NAME            FATHER      STAT  PID   GRP    MEMORY    UID   GID   USER\n---------------- ---------------- ---- ----- ----- ---------- ----- ----- ------\nkernel           <orphan>         R        0     0        0KB     0     0 root\nnxtSRT61499N.syn.arm <orphan>         R        5     5    10776KB     0     0 root\nUAO-IODriver     <orphan>         R        4     4    31124KB     0     0 root\nvplc_config      <orphan>         R        3     3    12372KB     0     0 root\nUAO-IODriver     <orphan>         R        2     2    32020KB     0     0 root\nled_run_check    <orphan>         R        1     1      344KB     0     0 root\n\ntotal vprocess: 6\n[root@sylixos:/root]#",
+    "raw_date": "date\nWed Nov 20 20:55:03 2075\n[root@sylixos:/root]#",
+    "raw_shm": "ls /dev/shm\n[root@sylixos:/root]#",
+    "pc_time": "12:23:58"
+  },
+  {
+    "procs": [
+      "----------------",
+      "nxtSRT61499N.syn.arm",
+      "UAO-IODriver",
+      "vplc_config",
+      "UAO-IODriver",
+      "led_run_check"
+    ],
+    "raw_ps": "ps -e\n\n      NAME            FATHER      STAT  PID   GRP    MEMORY    UID   GID   USER\n---------------- ---------------- ---- ----- ----- ---------- ----- ----- ------\nkernel           <orphan>         R        0     0        0KB     0     0 root\nnxtSRT61499N.syn.arm <orphan>         R        5     5    10776KB     0     0 root\nUAO-IODriver     <orphan>         R        4     4    31124KB     0     0 root\nvplc_config      <orphan>         R        3     3    12372KB     0     0 root\nUAO-IODriver     <orphan>         R        2     2    32020KB     0     0 root\nled_run_check    <orphan>         R        1     1      344KB     0     0 root\n\ntotal vprocess: 6\n[root@sylixos:/root]#",
+    "raw_date": "date\nWed Nov 20 20:55:53 2075\n[root@sylixos:/root]#",
+    "raw_shm": "ls /dev/shm\n[root@sylixos:/root]#",
+    "pc_time": "12:24:48"
+  },
+  {
+    "procs": [
+      "----------------",
+      "nxtSRT61499N.syn.arm",
+      "UAO-IODriver",
+      "vplc_config",
+      "UAO-IODriver",
+      "led_run_check"
+    ],
+    "raw_ps": "ps -e\n\n      NAME            FATHER      STAT  PID   GRP    MEMORY    UID   GID   USER\n---------------- ---------------- ---- ----- ----- ---------- ----- ----- ------\nkernel           <orphan>         R        0     0        0KB     0     0 root\nnxtSRT61499N.syn.arm <orphan>         R        5     5    10776KB     0     0 root\nUAO-IODriver     <orphan>         R        4     4    31124KB     0     0 root\nvplc_config      <orphan>         R        3     3    12372KB     0     0 root\nUAO-IODriver     <orphan>         R        2     2    32020KB     0     0 root\nled_run_check    <orphan>         R        1     1      344KB     0     0 root\n\ntotal vprocess: 6\n[root@sylixos:/root]#",
+    "raw_date": "date\nWed Nov 20 20:56:43 2075\n[root@sylixos:/root]#",
+    "raw_shm": "ls /dev/shm",
+    "pc_time": "12:25:38"
+  }
+]

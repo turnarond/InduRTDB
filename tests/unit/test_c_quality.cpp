@@ -167,11 +167,11 @@ TEST_F(CQualityTest, TimeoutDetectionMarksStalePointUnderConcurrentWrite) {
         int v = 0;
         while (!stop.load()) {
             indurtdb_write_int32(102, v++);
-            /* 限速: 模拟真实采集周期。
-             * 若改为无间隙自旋, 全局单 seqlock 的"偶数窗口"极短,
-             * check_timeouts 会在读重试与 write_begin 上持续冲突,
-             * 整个扫描会被饿死 (detected=0) —— 这是既有 best-effort 语义的
-             * 真实边界, 已记入 SDK 手册约束并另立 issue, 不在此断言。 */
+            /* 限速: 模拟真实采集周期，保证本用例确定性。
+             * 无间隙自旋导致整轮饿死的旧边界已由 v3.4 T7 修复（写锁有限重试 +
+             * 退避 + scan_skipped 可观测，issue #19 已关闭），
+             * 对应无节流写者回归见 test_c_reliability.cpp:NotStarvedByHotWriter；
+             * 本用例只验证"并发写下真正陈旧点仍被标记"，不重复该断言。 */
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
     });

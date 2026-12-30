@@ -114,6 +114,9 @@ typedef struct {
 /* 计数器单例（定长，进程内唯一） */
 extern rtdbd_stats_t g_stats;
 
+/* issue #42：运行时 stop/start 复位全部统计与健康计时。 */
+void rtdbd_stats_reset(void);
+
 /* 记录进程启动时刻（main 早期调用一次），供 uptime 计算 */
 void rtdbd_stats_mark_start(void);
 

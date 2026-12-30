@@ -75,11 +75,16 @@ rtdbd_notify_latency_stats_t rtdbd_notify_latency_stats(void)
     return g_stats;
 }
 
-void rtdbd_notify_latency_reset_for_test(void)
+void rtdbd_notify_latency_reset(void)
 {
     memset(g_entries, 0, sizeof(g_entries));
     g_head = 0u;
     g_used = 0u;
     g_next_seq = 0u;
     stats_init();
+}
+
+void rtdbd_notify_latency_reset_for_test(void)
+{
+    rtdbd_notify_latency_reset();
 }

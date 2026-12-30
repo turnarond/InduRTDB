@@ -21,11 +21,24 @@ extern "C" {
 #define RTDBD_DIGEST_HEX_LEN 96u
 
 typedef struct {
-    uint64_t struct_hash;   /* (id,partition,name,type,access) 累积 */
-    uint64_t value_digest;  /* (id,type,有效 value 字节,quality,source_ts) 累积 */
+    uint64_t struct_hash;   /* (partition,name,type,access) 累积（id 为点位数组索引，不入摘要） */
+    uint64_t value_digest;  /* (name,type,有效 value 字节,quality,source_ts) 累积 */
     uint32_t n_points;
     char hex[RTDBD_DIGEST_HEX_LEN]; /* fnv1a64-v1:<struct:016x>:<value:016x>:<n> */
 } rtdbd_digest_t;
+
+/* 流式摘要上下文（issue #31）：逐点 update，不要求调用方堆出整张点表。
+ * 与 rtdbd_digest_compute 共享同一 FNV-1a-64 算法与 XOR 累积，结果逐字节一致。 */
+typedef struct {
+    uint64_t struct_hash;
+    uint64_t value_digest;
+    uint32_t n_points;
+} rtdbd_digest_ctx_t;
+
+/* 初始化/累积/收尾（ctx 或 out 为空时安全返回/返回 false）。 */
+void rtdbd_digest_init(rtdbd_digest_ctx_t *ctx);
+void rtdbd_digest_update(rtdbd_digest_ctx_t *ctx, const indurtdb_point_t *point);
+bool rtdbd_digest_finalize(const rtdbd_digest_ctx_t *ctx, rtdbd_digest_t *out);
 
 /* 计算摘要。points 可为 NULL 仅当 count==0；成功 true。 */
 bool rtdbd_digest_compute(const indurtdb_point_t *points, uint32_t count,

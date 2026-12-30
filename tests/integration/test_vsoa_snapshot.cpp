@@ -9,9 +9,12 @@ extern "C" {
 
 TEST(ReleaseGateT3, Gate_T3_RealFullSnapshot)
 {
-    EXPECT_GE(RTDBD_SYNC_APPLY_MAX_PAGES, 200u);
-    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS, 102400u);
-    EXPECT_EQ(rtdbd_sync_page_count(100000u, RTDBD_SYNC_APPLY_MAX_POINTS), 196u);
+    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_POINTS, 512u);
+    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES, 512u);
+    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS, 262144u);
+    EXPECT_EQ(rtdbd_sync_page_count(100000u, 512u), 196u);
+    EXPECT_EQ(rtdbd_sync_page_count(219980u, 512u), 430u);
+    EXPECT_EQ(rtdbd_sync_page_count(262144u, 512u), 512u);
     EXPECT_STREQ(rtdbd_stats_snapshot_url(), "/stats/snapshot");
     rtdbd_snapshot_stats_reset_for_test();
     rtdbd_stats_note_snapshot_frame(63u, 8064u);

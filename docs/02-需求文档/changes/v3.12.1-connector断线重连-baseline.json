@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-09T07:37:20.287903+00:00",
+  "capturedAtNs": 1796801840287903109,
+  "artifacts": [
+    {
+      "path": "v3.12.1-connector断线重连.md",
+      "md5": "a15e67408928db6dacdc544455273192",
+      "size": 4936,
+      "mtimeNs": 1796801834438091996,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/vsoa/vsoa_connector.c",
+      "md5": "937a7a8f8583b3ae8ad474c3ed1c7d90",
+      "size": 22652,
+      "mtimeNs": 1796376336559181758,
+      "birthNs": null
+    },
+    {
+      "path": "../../../rtdbd/src/vsoa/vsoa_connector.h",
+      "md5": "84f02b7387084c4f4b74615a4dac97b4",
+      "size": 6089,
+      "mtimeNs": 1796376336559335057,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tests/unit/CMakeLists.txt",
+      "md5": "5ce50d35ce48262d675169d6f217fba2",
+      "size": 10297,
+      "mtimeNs": 1796193222295425734,
+      "birthNs": null
+    }
+  ]
+}

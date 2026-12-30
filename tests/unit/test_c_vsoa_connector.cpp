@@ -129,14 +129,17 @@ TEST(S2b, DeferStatsCounters)
     rtdbd_defer_stats_reset_for_test();
 }
 
-/* P3：全量链容量必须覆盖 100k 点（512 点/页 × 200 页）。 */
+/* P3：全量链容量覆盖 219,980 点（512 点/页 × 512 页 = 262,144）。 */
 TEST(S2b, FullSnapshotCapacitySupports100k)
 {
-    EXPECT_GE(RTDBD_SYNC_APPLY_MAX_PAGES, 200u);
-    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS, 102400u);
-    uint32_t pages = rtdbd_sync_page_count(100000u, RTDBD_SYNC_APPLY_MAX_POINTS);
-    EXPECT_EQ(pages, 196u);
-    EXPECT_LE(pages, RTDBD_SYNC_APPLY_MAX_PAGES);
+    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES, 512u);
+    EXPECT_EQ(RTDBD_SYNC_APPLY_MAX_PAGES * RTDBD_SYNC_APPLY_MAX_POINTS, 262144u);
+    uint32_t pages100k = rtdbd_sync_page_count(100000u, RTDBD_SYNC_APPLY_MAX_POINTS);
+    EXPECT_EQ(pages100k, 196u);
+    uint32_t pages219 = rtdbd_sync_page_count(219980u, RTDBD_SYNC_APPLY_MAX_POINTS);
+    EXPECT_EQ(pages219, 430u);
+    EXPECT_LE(pages219, RTDBD_SYNC_APPLY_MAX_PAGES);
+    EXPECT_EQ(rtdbd_sync_page_count(262144u, RTDBD_SYNC_APPLY_MAX_POINTS), 512u);
 }
 
 /* T4a/P3：T3 统计结构必须可测，坏样本（0 帧却报通过）FAIL。 */

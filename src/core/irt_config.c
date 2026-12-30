@@ -205,8 +205,10 @@ int irt_point_config_parse_yaml(const char* path, irt_point_meta_batch_t* out) {
             cur.id = (uint32_t)strtoul(val, &end, 10);
             if (end == val || *end != '\0') continue;  /* 非数字, 跳过此条目 */
         } else if (strcmp(key, "name") == 0) {
-            strncpy(cur.name, val, sizeof(cur.name) - 1);
-            cur.name[sizeof(cur.name) - 1] = '\0';
+            size_t nlen = strlen(val);
+            if (nlen >= sizeof(cur.name)) nlen = sizeof(cur.name) - 1u;
+            memcpy(cur.name, val, nlen);
+            cur.name[nlen] = '\0';
         } else if (strcmp(key, "type") == 0)
             cur.type = irt_config_parse_type(val);
         else if (strcmp(key, "unit") == 0)

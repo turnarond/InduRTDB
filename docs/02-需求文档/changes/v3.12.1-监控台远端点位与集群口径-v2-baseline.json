@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-08T06:02:49.479196+00:00",
+  "capturedAtNs": 1796709769479195748,
+  "artifacts": [
+    {
+      "path": "v3.12.1-监控台远端点位与集群口径.md",
+      "md5": "ae4af8a1febbbe07f17019fd59cca718",
+      "size": 5075,
+      "mtimeNs": 1796708889043780492,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/fleet_probe.c",
+      "md5": "a53275a203c304ba7505e6e13322f612",
+      "size": 13724,
+      "mtimeNs": 1796709172164210000,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/app.py",
+      "md5": "c697424700b20c19db2dfc2ec1fa6956",
+      "size": 31705,
+      "mtimeNs": 1796709291737104790,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/README.md",
+      "md5": "0cd75f5814f0a2a476e656c87f0c55b0",
+      "size": 9513,
+      "mtimeNs": 1796709268325345371,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/App.vue",
+      "md5": "08f57345658a3ea202a19ad494ee3b9b",
+      "size": 17482,
+      "mtimeNs": 1796709055330359730,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/api.js",
+      "md5": "7ce02805fc43602f3ab925e781d0c1c7",
+      "size": 4092,
+      "mtimeNs": 1796709015327029288,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/components/PointTable.vue",
+      "md5": "666a5fea2232da828cdf64fbc8531141",
+      "size": 4824,
+      "mtimeNs": 1796709065823707625,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/components/PointDetailDrawer.vue",
+      "md5": "5395621fec7a85b438f2442b406838e8",
+      "size": 4296,
+      "mtimeNs": 1796709077186083838,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/web/src/components/FleetView.vue",
+      "md5": "bccf119e818ea88152db460c7eaca113",
+      "size": 6544,
+      "mtimeNs": 1796709082138247649,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/tests/test_fleet_view.py",
+      "md5": "44503b43c5a946c9fe814c422b0775fd",
+      "size": 2870,
+      "mtimeNs": 1796709120599516749,
+      "birthNs": null
+    },
+    {
+      "path": "../../../tools/rtdb-monitor/tests/test_fleet_nodes.py",
+      "md5": "4456d40bd67cad6fef8486807bb3680a",
+      "size": 6504,
+      "mtimeNs": 1796709106447050398,
+      "birthNs": null
+    },
+    {
+      "path": "../../../scripts/check_all.sh",
+      "md5": "943e7cd484439b74a33929a4f0070647",
+      "size": 7900,
+      "mtimeNs": 1796709126970726458,
+      "birthNs": null
+    },
+    {
+      "path": "../../08-验证记录/v3.12-多PLC现场部署报告.md",
+      "md5": "7394a56846a0ad1f153bf06c4e6d2a8b",
+      "size": 11327,
+      "mtimeNs": 1796709279469707045,
+      "birthNs": null
+    }
+  ]
+}

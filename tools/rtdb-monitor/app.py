@@ -2,11 +2,13 @@
 """rtdb-monitor Web 后端（FastAPI）。
 
 连接 rtdbd（UDS），提供：
-  - REST:  GET  /api/points         枚举全部点位
+  - REST:  GET  /api/points         枚举全部点位（?node= 切远端 PLC，只读）
            GET  /api/points/{id}    读取单点当前值
            POST /api/points/{id}/set 设置点位值（经 rtdbd WRITE，受策略管控）
            GET  /api/meta/{id}       读取点位元数据
            GET  /api/peers            集群成员运行时表（v3.12 M3.2 ⑥）
+           GET  /api/fleet            多 PLC 只读 stats（含 cluster 段）
+           GET  /api/fleet/nodes      节点目录（只读配置，不探测）
   - WS:    /ws                       连接即推送全量清单；点位变更经 NOTIFY 实时推送 update；
            浏览器可发 {op:"set", id, value} / {op:"list"} / {op:"set_subs", ids}
            或兼容旧前端的 {op:"subscribe", pointIds}
@@ -26,6 +28,7 @@ import asyncio
 import datetime
 import json
 import os
+import subprocess
 import threading
 
 from fastapi import FastAPI, Query, Header, WebSocket, WebSocketDisconnect
@@ -33,7 +36,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from rtdb_client import (RtdbClient, NotifyListener, probe_set_subs,
-                         probe_caps, RTDBD_LEGACY_SET_SUBS_MAX)
+                         probe_caps, RTDBD_LEGACY_SET_SUBS_MAX,
+                         TYPE_NAME, _decode_value)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -184,6 +188,104 @@ def _ensure_registry() -> list[dict]:
     return _registry_snapshot()
 
 
+# ---- 多 PLC 远端只读视图（v3.12.1）----
+# 约束：只经设备代理的只读白名单（point/list、point/get）取数；无远端写路径。
+
+def _fleet_config_path() -> str:
+    return os.environ.get("RTDB_FLEET_CONFIG", os.path.join(HERE, "fleet.json"))
+
+
+def _probe_path() -> str:
+    return os.environ.get("RTDB_FLEET_PROBE",
+                          os.path.abspath(os.path.join(HERE, "..", "..",
+                                                       "build-monitor/rtdb_fleet_probe")))
+
+
+def _load_fleet_nodes() -> list[dict]:
+    """只读 fleet.json，不探测。结构非法抛 ValueError，读不到抛 OSError。"""
+    with open(_fleet_config_path(), encoding="utf-8") as f:
+        raw = json.load(f)
+    if not isinstance(raw, list):
+        raise ValueError("fleet config must be a JSON array")
+    nodes = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        host = str(item.get("host", ""))
+        try:
+            port = int(item.get("port", 18997))
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"invalid port for node {item.get('id') or host}") from e
+        nodes.append({
+            "id": str(item.get("id") or host),
+            "host": host,
+            "port": port,
+        })
+    return nodes
+
+
+def _run_probe(host: str, port: int, mode: str = "stats") -> dict:
+    """调用 rtdb_fleet_probe（只读）。口令仍只经环境变量传递，不进 argv。"""
+    probe = _probe_path()
+    if not os.path.isfile(probe):
+        # 用 OSError 而不是 RuntimeError：调用方统一按 OSError 转 400/502。
+        raise OSError(f"fleet probe missing: {probe}")
+    env = os.environ.copy()
+    env["RTDB_MONITOR_AGENT_PASSWD"] = os.environ.get("RTDB_MONITOR_AGENT_PASSWD", "")
+    proc = subprocess.run([probe, host, str(port), mode], capture_output=True,
+                          text=True, timeout=8, env=env, check=False)
+    data = json.loads(proc.stdout.strip() or "{}")
+    if not isinstance(data, dict):
+        raise ValueError("probe output must be a JSON object")
+    return data
+
+
+def _remote_points(node: str):
+    """按 fleet.json 里的节点 id/host 取远端点位（含拉取瞬间的值快照）。
+
+    成功返回 (points, capped)；capped=True 表示探针点表被截断，total 不是精确值。
+    """
+    try:
+        nodes = _load_fleet_nodes()
+    except (OSError, ValueError) as e:  # noqa: BLE001
+        return _err({"error": str(e)}, 400)
+    match = next((n for n in nodes if node in (n["id"], n["host"])), None)
+    if match is None:
+        return _err({"error": f"unknown node: {node}"}, 400)
+    if not match["host"]:
+        return _err({"error": "empty host"}, 400)
+    try:
+        data = _run_probe(match["host"], match["port"], "points")
+    except (OSError, subprocess.SubprocessError, ValueError) as e:  # noqa: BLE001
+        return _err({"error": str(e)}, 502)
+    if not data.get("ok"):
+        return _err({"error": data.get("error") or "probe failed"}, 502)
+
+    out = []
+    for p in data.get("points") or []:
+        try:
+            ptype = int(p.get("type", 0))
+            item = {
+                "id": int(p.get("id", 0)),
+                "type": ptype,
+                "typeName": TYPE_NAME.get(ptype, str(ptype)),
+                "access": int(p.get("access", 0)),
+                "name": str(p.get("name", "")),
+                "partition": int(p.get("partition", 0)),
+            }
+            if int(p.get("value_status", -1)) == 0:
+                item["quality"] = int(p.get("quality", 0))
+                item["value"] = _decode_value(
+                    int(p.get("value_bits", 0)),
+                    str(p.get("value_str", "")).encode("utf-8"), ptype)
+                item["ts"] = int(p.get("ts", 0))
+                item["sourceTs"] = int(p.get("sourceTs", 0))
+        except (TypeError, ValueError):
+            continue
+        out.append(item)
+    return out, bool(data.get("capped"))
+
+
 @app.get("/api/points")
 def api_points(token: str | None = Query(default=None),
               authorization: str | None = Header(default=None),
@@ -192,11 +294,19 @@ def api_points(token: str | None = Query(default=None),
               limit: int | None = Query(default=None, ge=1, le=500),
               q: str | None = Query(default=None),
               point_type: str | None = Query(default=None, alias="type"),
-              access: int | None = Query(default=None)):
+              access: int | None = Query(default=None),
+              node: str | None = Query(default=None)):
     if not _authed(token, authorization):
         return _deny()
 
-    pts = _ensure_registry()
+    remote_capped = False
+    if node:
+        res = _remote_points(node)
+        if isinstance(res, JSONResponse):
+            return res
+        pts, remote_capped = res
+    else:
+        pts = _ensure_registry()
     if partition is not None:
         pts = [p for p in pts if p.get("partition", 0) == partition]
     if q:
@@ -217,7 +327,11 @@ def api_points(token: str | None = Query(default=None),
     o = offset or 0
     l = limit if limit is not None else 50
     total = len(pts)
-    return {"points": pts[o:o + l], "total": total, "offset": o, "limit": l}
+    payload = {"points": pts[o:o + l], "total": total, "offset": o, "limit": l}
+    if node:
+        # 远端点表可能被探针截断：total 此时不是精确值，显式标注而非默默少报。
+        payload["capped"] = remote_capped
+    return payload
 
 
 @app.get("/api/partitions")
@@ -253,6 +367,61 @@ def _vsoa_channel_info() -> dict:
         "vsoa_port": port,
         "source": "RTDBD_VSOA_PORT_FILE" if path else "unset",
     }
+
+
+@app.get("/api/fleet/nodes")
+def api_fleet_nodes(token: str | None = Query(default=None),
+                    authorization: str | None = Header(default=None)):
+    """节点目录（只读 fleet.json，不探测），供点位页“数据源”下拉使用。"""
+    if not _authed(token, authorization):
+        return _deny()
+    try:
+        return {"nodes": _load_fleet_nodes()}
+    except (OSError, ValueError) as e:  # noqa: BLE001
+        return _err({"error": str(e)}, 400)
+
+
+@app.get("/api/fleet")
+def api_fleet(token: str | None = Query(default=None),
+              authorization: str | None = Header(default=None)):
+    """多 PLC 集中状态：通过 rtdb_fleet_probe 轮询各设备代理的只读 stats。
+
+    节点配置来自 RTDB_FLEET_CONFIG（默认 tools/rtdb-monitor/fleet.json），
+    代理口令只从 RTDB_MONITOR_AGENT_PASSWD 读取，不落盘、不进配置。
+    """
+    if not _authed(token, authorization):
+        return _deny()
+    cfg_path = _fleet_config_path()
+    if not os.path.isfile(cfg_path):
+        return _err({"error": f"fleet config missing: {cfg_path}"}, 400)
+    if not os.path.isfile(_probe_path()):
+        return _err({"error": f"fleet probe missing: {_probe_path()}"}, 400)
+    try:
+        nodes = _load_fleet_nodes()
+    except (OSError, ValueError) as e:  # noqa: BLE001
+        return _err({"error": str(e)}, 400)
+
+    results = []
+    for node in nodes:
+        host = node["host"]
+        port = node["port"]
+        item = {"id": node["id"], "host": host, "port": port,
+                "online": False, "stats": None, "error": None}
+        if not host:
+            item["error"] = "empty host"
+            results.append(item)
+            continue
+        try:
+            data = _run_probe(host, port, "stats")
+            item["online"] = bool(data.get("ok"))
+            item["stats"] = data if item["online"] else None
+            if not item["online"]:
+                item["error"] = data.get("error") or "probe failed"
+        except (OSError, subprocess.SubprocessError, ValueError) as e:  # noqa: BLE001
+            item["error"] = str(e)
+        results.append(item)
+    return {"nodes": results, "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "source": cfg_path}
 
 
 @app.get("/api/peers")
