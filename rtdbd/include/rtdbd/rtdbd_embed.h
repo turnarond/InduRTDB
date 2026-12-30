@@ -432,6 +432,13 @@ int rtdbd_embed_catalog_register(rtdbd_runtime_t* rt,
                                  const rtdbd_embed_point_def_t* defs,
                                  size_t count);
 
+/* 运行期目录追加（ABI v3）：prepared/running 可调；仅追加新点，ID 必须从当前
+ * 最大已注册 ID+1 起连续（无已注册点时从 0 起）；校验/冲突/容量失败零副作用；
+ * 不写值、不推进 epoch、不触发 change sink、不发线缆 NOTIFY。 */
+int rtdbd_embed_catalog_append(rtdbd_runtime_t* rt,
+                               const rtdbd_embed_point_def_t* defs,
+                               size_t count);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1946,4 +1946,46 @@ TEST(EmbedRuntime, SetMetaAndLocalInitWriteDoNotEmitChangeOrNormalizeTs)
     EXPECT_EQ(rtdbd_embed_set_meta(env.rt, 0, &bad), RTDBD_EMBED_RESULT_INVALID_ARG);
 }
 
+TEST(EmbedRuntime, CatalogAppendWhileRunningAndRejectsGaps)
+{
+    EmbedEnv env("app");
+    env.cfg.config_path = nullptr;
+    const uint32_t uid = (uint32_t)getuid();
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t init[2] = {
+        make_def("app_p0", 0, RTDBD_TYPE_INT32, 3),
+        make_def("app_p1", 1, RTDBD_TYPE_INT32, 3),
+    };
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, init, 2), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_embed_point_def_t add[2] = {
+        make_def("app_p2", 2, RTDBD_TYPE_INT32, 3),
+        make_def("app_p3", 3, RTDBD_TYPE_INT32, 3),
+    };
+    ASSERT_EQ(rtdbd_embed_catalog_append(env.rt, add, 2), RTDBD_EMBED_RESULT_OK);
+    rtdbd_embed_write_req_t w = make_wreq(3, RTDBD_TYPE_INT32, 0, 77u, uid);
+    int32_t v = 42; memcpy(&w.value_bits, &v, sizeof(v));
+    rtdbd_embed_write_resp_t r;
+    ASSERT_EQ(rtdbd_embed_dispatch_write(env.rt, &w, 1, &r), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(r.status, RTDBD_EMBED_RESULT_OK);
+
+    /* 空洞 ID（应 4）与非连续批拒收且零副作用 */
+    rtdbd_embed_point_def_t bad_gap = make_def("app_p9", 9, RTDBD_TYPE_INT32, 3);
+    EXPECT_EQ(rtdbd_embed_catalog_append(env.rt, &bad_gap, 1), RTDBD_EMBED_RESULT_INVALID_ARG);
+    rtdbd_embed_point_def_t dup = make_def("app_p2", 4, RTDBD_TYPE_INT32, 3);
+    EXPECT_EQ(rtdbd_embed_catalog_append(env.rt, &dup, 1), RTDBD_EMBED_RESULT_DUPLICATE);
+    rtdbd_get_resp_t g;
+    EXPECT_EQ(rtdbd_embed_read(env.rt, 4, &g), RTDBD_EMBED_RESULT_NOT_FOUND);
+
+    /* 追加后完整目录 validate 无差异 */
+    rtdbd_embed_point_def_t all[5];
+    all[0] = init[0]; all[1] = init[1]; all[2] = add[0]; all[3] = add[1]; all[4] = make_def("app_p4", 4, RTDBD_TYPE_INT32, 3);
+    ASSERT_EQ(rtdbd_embed_catalog_append(env.rt, &all[4], 1), RTDBD_EMBED_RESULT_OK);
+    size_t diffn = 0;
+    EXPECT_EQ(rtdbd_embed_catalog_validate(env.rt, all, 5, nullptr, 0, &diffn),
+              RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(diffn, 0u);
+}
+
 }  // namespace

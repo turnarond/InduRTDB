@@ -4093,6 +4093,75 @@ int rtdbd_embed_catalog_register(rtdbd_runtime_t* rt,
     return RTDBD_EMBED_RESULT_OK;
 }
 
+int rtdbd_embed_catalog_append(rtdbd_runtime_t* rt,
+                               const rtdbd_embed_point_def_t* defs,
+                               size_t count)
+{
+    if (!rt) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt->stopped) return RTDBD_EMBED_RESULT_STATE;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    if (count == 0u) return RTDBD_EMBED_RESULT_OK;
+    if (!defs) return RTDBD_EMBED_RESULT_INVALID_ARG;
+
+    int verr = catalog_validate_defs(defs, count);
+    if (verr != RTDBD_EMBED_RESULT_OK) return verr;
+
+    uint32_t max_registered = 0u;
+    bool any = false;
+    for (uint32_t id = 0; id < g_max_points; ++id) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, id, &pt) != 0) continue;
+        if (pt.name[0] == '\0') continue;
+        any = true;
+        max_registered = id;
+    }
+    const uint32_t base = any ? (max_registered + 1u) : 0u;
+    uint32_t min_id = defs[0].point_id;
+    uint32_t max_id = defs[0].point_id;
+    for (size_t i = 1; i < count; ++i) {
+        if (defs[i].point_id < min_id) min_id = defs[i].point_id;
+        if (defs[i].point_id > max_id) max_id = defs[i].point_id;
+    }
+    if (min_id != base || max_id >= g_max_points) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    if ((uint64_t)count > (uint64_t)g_max_points - (uint64_t)base) {
+        return RTDBD_EMBED_RESULT_FULL;
+    }
+
+    /* 与既有槽位/名称冲突预校验（全部通过后才落库，确保零副作用） */
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_point_def_t* d = &defs[i];
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, d->point_id, &pt) != 0) {
+            return RTDBD_EMBED_RESULT_INTERNAL;
+        }
+        if (pt.name[0] != '\0') return RTDBD_EMBED_RESULT_DUPLICATE;
+        uint32_t existing = 0u;
+        int frc = indurtdb_h_find_by_name_in(g_h, d->partition, d->name, &existing);
+        if (frc == INDURTDB_OK) return RTDBD_EMBED_RESULT_DUPLICATE;
+        if (frc == INDURTDB_ERR_BUSY) return RTDBD_EMBED_RESULT_BUSY;
+        if (frc != INDURTDB_ERR_NOT_FOUND) return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_point_def_t* d = &defs[i];
+        int rc = indurtdb_h_create_point_in(g_h, d->partition, d->point_id,
+                                            d->name, (int)d->type, (int)d->access);
+        if (rc == INDURTDB_OK) continue;
+        for (size_t j = i; j > 0u; --j) {
+            const rtdbd_embed_point_def_t* done = &defs[j - 1u];
+            (void)indurtdb_h_delete_point_in(g_h, done->partition, done->point_id);
+        }
+        if (rc == INDURTDB_ERR_FULL) return RTDBD_EMBED_RESULT_FULL;
+        if (rc == INDURTDB_ERR_BUSY) return RTDBD_EMBED_RESULT_BUSY;
+        if (rc == INDURTDB_ERR_ARG)  return RTDBD_EMBED_RESULT_INVALID_ARG;
+        return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
 int rtdbd_embed_health(const rtdbd_runtime_t* rt, rtdbd_health_t* out)
 {
     if (!rt || rt != g_active_rt || rt->stopped) {
