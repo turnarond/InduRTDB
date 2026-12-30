@@ -77,10 +77,12 @@ bool rtdbd_select_source_json(const rtdbd_source_result_t *res, char *buf, size_
         "\"winner_digest_hex\":\"%s\",\"selected_source_digest_hex\":\"%s\","
         "\"valid_candidate_count\":%u,\"candidate_count\":%u,"
         "\"duplicate_dropped\":%u,\"truncated\":%u,"
+        "\"struct_mismatch_dropped\":%u,"
         "\"evidence_kind\":\"logic-only\"}",
         (unsigned long long)res->winner_epoch, res->winner_node_id,
         res->winner_digest_hex, res->selected_source_digest_hex,
         res->valid_candidate_count, res->candidate_count,
-        res->duplicate_dropped, res->truncated);
+        res->duplicate_dropped, res->truncated,
+        res->struct_mismatch_dropped);
     return k > 0 && (size_t)k < cap;
 }

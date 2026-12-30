@@ -2088,7 +2088,22 @@ static void rtdbd_p10p11_sync_tick(void)
     rtdbd_sync_stats_set_selection(nc, false, 0u, false);
     if (nc == 0u) return;
     rtdbd_source_result_t res;
-    if (!rtdbd_select_source_ex(cands, nc, rtdbd_local_struct_hash(), true, &res, NULL)) return;
+    memset(&res, 0, sizeof(res));
+    const bool selected = rtdbd_select_source_ex(
+        cands, nc, rtdbd_local_struct_hash(), true, &res, NULL);
+    /* 异构点表可观测性：struct_hash 不一致的候选被剔除时告警（计数变化才记，
+     * 避免每个 poll 周期刷日志）；全部剔除返回 false 时上层不拉取，不制造伪胜者。 */
+    static uint32_t last_struct_mismatch_dropped = 0u;
+    if (res.struct_mismatch_dropped > 0u &&
+        res.struct_mismatch_dropped != last_struct_mismatch_dropped) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_WARN,
+                        "P10/P11 select_source rejected %u heterogeneous candidate(s) "
+                        "(struct_hash mismatch), candidates=%u selected=%d",
+                        (unsigned)res.struct_mismatch_dropped, (unsigned)nc,
+                        selected ? 1 : 0);
+    }
+    last_struct_mismatch_dropped = res.struct_mismatch_dropped;
+    if (!selected) return;
     rtdbd_sync_stats_set_selection(nc, true, res.winner_epoch,
                                    strcmp(res.winner_node_id, self) == 0);
     /* 两门 + 非本机（纯判据函数可单测可证伪）：门1 known_max>current 防御观察点遗漏，
@@ -4123,9 +4138,6 @@ int rtdbd_embed_catalog_append(rtdbd_runtime_t* rt,
     if (count == 0u) return RTDBD_EMBED_RESULT_OK;
     if (!defs) return RTDBD_EMBED_RESULT_INVALID_ARG;
 
-    int verr = catalog_validate_defs(defs, count);
-    if (verr != RTDBD_EMBED_RESULT_OK) return verr;
-
     uint32_t max_registered = 0u;
     bool any = false;
     for (uint32_t id = 0; id < g_max_points; ++id) {
@@ -4136,6 +4148,15 @@ int rtdbd_embed_catalog_append(rtdbd_runtime_t* rt,
         max_registered = id;
     }
     const uint32_t base = any ? (max_registered + 1u) : 0u;
+    /* 容量先于定义校验：追加数量超过当前剩余容量时明确返回 FULL（而非把越界
+     * ID 混同为 INVALID_ARG），且不产生任何副作用。 */
+    if ((uint64_t)count > (uint64_t)g_max_points - (uint64_t)base) {
+        return RTDBD_EMBED_RESULT_FULL;
+    }
+
+    int verr = catalog_validate_defs(defs, count);
+    if (verr != RTDBD_EMBED_RESULT_OK) return verr;
+
     uint32_t min_id = defs[0].point_id;
     uint32_t max_id = defs[0].point_id;
     for (size_t i = 1; i < count; ++i) {
@@ -4144,9 +4165,6 @@ int rtdbd_embed_catalog_append(rtdbd_runtime_t* rt,
     }
     if (min_id != base || max_id >= g_max_points) {
         return RTDBD_EMBED_RESULT_INVALID_ARG;
-    }
-    if ((uint64_t)count > (uint64_t)g_max_points - (uint64_t)base) {
-        return RTDBD_EMBED_RESULT_FULL;
     }
 
     /* 与既有槽位/名称冲突预校验（全部通过后才落库，确保零副作用） */
