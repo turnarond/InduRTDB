@@ -43,8 +43,9 @@ extern "C" {
 typedef struct rtdbd_runtime rtdbd_runtime_t;   /* 不透明运行时句柄 */
 
 /* 公共头/结构 ABI 版本：1 = #43 初始布局（未定义宏）；2 = #44 宿主数据面 +
- * change 事件后缀字段扩展。严格追加字段/只增不改既有前缀，使用方应以本宏门禁。 */
-#define RTDBD_EMBED_ABI_VERSION 2u
+ * change 事件后缀字段扩展；3 = #45 宿主写带基础质量扩展（新增结构/函数，既有 v2
+ * 布局与语义不变）。严格追加字段/只增不改既有前缀，使用方应以本宏门禁。 */
+#define RTDBD_EMBED_ABI_VERSION 3u
 
 /* 能力位（rtdbd_embed_capabilities）：编译期能力矩阵，供宿主 fail-closed 门禁。
  * VSOA 相关位仅在 INDURTDB_ENABLE_VSOA=ON 构建中置位；前端是否启用仍由 cfg 控制。 */
@@ -211,6 +212,18 @@ typedef struct {
 RTDBD_STATIC_ASSERT(sizeof(rtdbd_embed_write_req_t) == 64,
                     "rtdbd_embed_write_req_t must be 64B");
 
+/* 带基础质量的宿主写请求（ABI v3）：base 与既有请求同形；base_quality 为
+ * INDURTDB_QUALITY_GOOD(0)..INDURTDB_QUALITY_CONFIG_ERROR(10)，量程位由 rtdbd
+ * 根据点元数据 EURange 合成；reserved 必须为 0。 */
+typedef struct {
+    rtdbd_embed_write_req_t base;   /* 64B，与既有请求一致 */
+    uint8_t  base_quality;          /* 基础质量码 0..10（不含量程位） */
+    uint8_t  reserved[7];           /* 必须为 0 */
+} rtdbd_embed_write_req_ex_t;
+
+RTDBD_STATIC_ASSERT(sizeof(rtdbd_embed_write_req_ex_t) == 72,
+                    "rtdbd_embed_write_req_ex_t must be 72B");
+
 /* 逐项写响应：status 为 rtdbd_embed_result_t；失败时 effective_source_ts_ns=0。 */
 typedef struct {
     uint32_t point_id;
@@ -334,6 +347,15 @@ int rtdbd_embed_dispatch_write(rtdbd_runtime_t* rt,
                                const rtdbd_embed_write_req_t* reqs,
                                size_t count,
                                rtdbd_embed_write_resp_t* out);
+
+/* 宿主 dispatch 写（ABI v3，带基础质量）：逐项校验 base_quality ∈ [0,10] 且
+ * reserved 全 0，非法项 status=INVALID_ARG 且不写入、继续处理其余项；
+ * 其余语义与 rtdbd_embed_dispatch_write 完全一致，质量基础码取 base_quality，
+ * 量程位由 rtdbd 根据点元数据 EURange 计算合成。 */
+int rtdbd_embed_dispatch_write_ex(rtdbd_runtime_t* rt,
+                                  const rtdbd_embed_write_req_ex_t* reqs,
+                                  size_t count,
+                                  rtdbd_embed_write_resp_t* out);
 
 /* 单点读（复用 GET 语义）：7 类型含 STRING；越界/未注册均返回 NOT_FOUND。
  * prepared/running 可调用；错误：INVALID_ARG/NOT_FOUND/INTERNAL/NOT_READY

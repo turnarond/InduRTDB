@@ -133,7 +133,12 @@ typedef struct {
     uint64_t value_bits;
     char     value_str[32];
     uint64_t source_ts_ns;
+    uint8_t  base_quality;    /* issue #45：基础质量码（0..10）；memset 0 = GOOD */
+    uint8_t  reserved2[3];    /* 保留须为 0 */
 } rtdbd_dispatch_write_req_t;
+
+RTDBD_STATIC_ASSERT(sizeof(rtdbd_dispatch_write_req_t) == 64,
+                    "rtdbd_dispatch_write_req_t must be 64B");
 
 typedef struct {
     uint8_t  status;          /* rtdbd_dispatch_write_status_t */

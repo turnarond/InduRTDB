@@ -1855,4 +1855,41 @@ TEST(EmbedRuntime, CatalogScale262144AndHostWrites)
     unlink(pol_path.c_str());
 }
 
+TEST(EmbedRuntime, DispatchWriteExCarriesBaseQualityAndRejectsBadCode)
+{
+    EmbedEnv env("bq");
+    env.cfg.config_path = nullptr;
+    const uint32_t uid = (uint32_t)getuid();
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t d = make_def("bq_p0", 0, RTDBD_TYPE_DOUBLE, 3);
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, &d, 1), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_embed_write_req_ex_t w;
+    memset(&w, 0, sizeof(w));
+    w.base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(1.25), 1234u, uid);
+    w.base_quality = INDURTDB_QUALITY_UNCERTAIN; /* 4 */
+    rtdbd_embed_write_resp_t r;
+    memset(&r, 0, sizeof(r));
+    ASSERT_EQ(rtdbd_embed_dispatch_write_ex(env.rt, &w, 1, &r), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(r.status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(r.quality), INDURTDB_QUALITY_UNCERTAIN);
+    rtdbd_get_resp_t g;
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 0, &g), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(g.quality), INDURTDB_QUALITY_UNCERTAIN);
+
+    w.base_quality = 11; /* 非法基础码 */
+    rtdbd_embed_write_resp_t r2;
+    memset(&r2, 0, sizeof(r2));
+    ASSERT_EQ(rtdbd_embed_dispatch_write_ex(env.rt, &w, 1, &r2), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(r2.status, RTDBD_EMBED_RESULT_INVALID_ARG);
+
+    /* 旧入口保持 GOOD */
+    rtdbd_embed_write_req_t old = w.base;
+    rtdbd_embed_write_resp_t r3;
+    memset(&r3, 0, sizeof(r3));
+    ASSERT_EQ(rtdbd_embed_dispatch_write(env.rt, &old, 1, &r3), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(r3.quality), INDURTDB_QUALITY_GOOD);
+}
+
 }  // namespace

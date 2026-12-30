@@ -3500,6 +3500,55 @@ static const char* embed_copy_name(char dst[RTDBD_EMBED_NAME_MAX], const char* s
     return dst;
 }
 
+static void embed_dispatch_write_one(const rtdbd_embed_write_req_t* req,
+                                     uint8_t base_quality,
+                                     rtdbd_embed_write_resp_t* out)
+{
+    memset(out, 0, sizeof(*out));
+    out->point_id = req->point_id;
+
+    rtdbd_dispatch_write_req_t dw;
+    memset(&dw, 0, sizeof(dw));
+    dw.point_id     = req->point_id;
+    dw.type         = req->type;
+    dw.value_bits   = req->value_bits;
+    memcpy(dw.value_str, req->value_str, sizeof(dw.value_str));
+    dw.source_ts_ns = req->source_ts_ns;
+    dw.base_quality = base_quality;
+
+    indurtdb_meta_t meta;
+    rtdbd_dispatch_write_result_t res;
+    memset(&meta, 0, sizeof(meta));
+    memset(&res, 0, sizeof(res));
+    uint8_t st = rtdbd_dispatch_write_ex(g_h, &g_policy, &g_conf, &dw,
+                                         req->uid, req->partition,
+                                         &meta, &res);
+    out->status = embed_result_from_dispatch(st);
+    if (st == RTDBD_DISPATCH_WR_OK) {
+        out->effective_source_ts_ns = res.effective_source_ts_ns;
+        out->timestamp_ns = res.timestamp_ns;
+        out->type = res.effective_type;
+        out->quality = res.quality;
+
+        /* 与 UDS/VSOA 写入口一致：成功写后向已订阅的 UDS/VSOA 会话投递
+         * NOTIFY（RBE 门控/帧内容共用 dispatch）。线缆 NOTIFY 无 value_str，
+         * 故 string 写仅经 change_fn 通知，不发线缆通知。 */
+        if (req->type != RTDBD_TYPE_STRING) {
+            rtdbd_write_req_t lw;
+            memset(&lw, 0, sizeof(lw));
+            lw.point_id     = req->point_id;
+            lw.type         = req->type;
+            lw.value_bits   = req->value_bits;
+            lw.source_ts_ns = req->source_ts_ns;
+            notify_broadcast(g_h, g_conns, g_conn_high, &lw, &meta);
+#ifdef INDURTDB_ENABLE_VSOA
+            /* 仅 admin/双栈前端有可订阅 PLC 客户端；peer SYNC_ONLY 无需投递。 */
+            if (g_vsoa) rtdbd_vsoa_adapter_notify_write(g_vsoa, &lw, &meta);
+#endif
+        }
+    }
+}
+
 int rtdbd_embed_dispatch_write(rtdbd_runtime_t* rt,
                                const rtdbd_embed_write_req_t* reqs,
                                size_t count,
@@ -3512,48 +3561,37 @@ int rtdbd_embed_dispatch_write(rtdbd_runtime_t* rt,
         return RTDBD_EMBED_RESULT_INVALID_ARG;
     }
     for (size_t i = 0; i < count; ++i) {
+        embed_dispatch_write_one(&reqs[i], INDURTDB_QUALITY_GOOD, &out[i]);
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
+int rtdbd_embed_dispatch_write_ex(rtdbd_runtime_t* rt,
+                                  const rtdbd_embed_write_req_ex_t* reqs,
+                                  size_t count,
+                                  rtdbd_embed_write_resp_t* out)
+{
+    if (!rt || !reqs || !out) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_write_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    if (count == 0u || count > RTDBD_BATCH_MAX || count > g_max_batch) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    for (size_t i = 0; i < count; ++i) {
         memset(&out[i], 0, sizeof(out[i]));
-        out[i].point_id = reqs[i].point_id;
-
-        rtdbd_dispatch_write_req_t dw;
-        memset(&dw, 0, sizeof(dw));
-        dw.point_id     = reqs[i].point_id;
-        dw.type         = reqs[i].type;
-        dw.value_bits   = reqs[i].value_bits;
-        memcpy(dw.value_str, reqs[i].value_str, sizeof(dw.value_str));
-        dw.source_ts_ns = reqs[i].source_ts_ns;
-
-        indurtdb_meta_t meta;
-        rtdbd_dispatch_write_result_t res;
-        memset(&meta, 0, sizeof(meta));
-        memset(&res, 0, sizeof(res));
-        uint8_t st = rtdbd_dispatch_write_ex(g_h, &g_policy, &g_conf, &dw,
-                                             reqs[i].uid, reqs[i].partition,
-                                             &meta, &res);
-        out[i].status = embed_result_from_dispatch(st);
-        if (st == RTDBD_DISPATCH_WR_OK) {
-            out[i].effective_source_ts_ns = res.effective_source_ts_ns;
-            out[i].timestamp_ns = res.timestamp_ns;
-            out[i].type = res.effective_type;
-            out[i].quality = res.quality;
-
-            /* 与 UDS/VSOA 写入口一致：成功写后向已订阅的 UDS/VSOA 会话投递
-             * NOTIFY（RBE 门控/帧内容共用 dispatch）。线缆 NOTIFY 无 value_str，
-             * 故 string 写仅经 change_fn 通知，不发线缆通知。 */
-            if (reqs[i].type != RTDBD_TYPE_STRING) {
-                rtdbd_write_req_t lw;
-                memset(&lw, 0, sizeof(lw));
-                lw.point_id     = reqs[i].point_id;
-                lw.type         = reqs[i].type;
-                lw.value_bits   = reqs[i].value_bits;
-                lw.source_ts_ns = reqs[i].source_ts_ns;
-                notify_broadcast(g_h, g_conns, g_conn_high, &lw, &meta);
-#ifdef INDURTDB_ENABLE_VSOA
-                /* 仅 admin/双栈前端有可订阅 PLC 客户端；peer SYNC_ONLY 无需投递。 */
-                if (g_vsoa) rtdbd_vsoa_adapter_notify_write(g_vsoa, &lw, &meta);
-#endif
+        out[i].point_id = reqs[i].base.point_id;
+        bool reserved_ok = true;
+        for (size_t k = 0; k < sizeof(reqs[i].reserved); ++k) {
+            if (reqs[i].reserved[k] != 0u) {
+                reserved_ok = false;
+                break;
             }
         }
+        if (!reserved_ok || reqs[i].base_quality > INDURTDB_QUALITY_CONFIG_ERROR) {
+            out[i].status = RTDBD_EMBED_RESULT_INVALID_ARG;
+            continue;
+        }
+        embed_dispatch_write_one(&reqs[i].base, reqs[i].base_quality, &out[i]);
     }
     return RTDBD_EMBED_RESULT_OK;
 }
