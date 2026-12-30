@@ -380,6 +380,19 @@ int rtdbd_embed_list(rtdbd_runtime_t* rt, uint32_t partition, uint32_t offset,
 int rtdbd_embed_get_meta(rtdbd_runtime_t* rt, uint32_t point_id,
                          rtdbd_meta_payload_t* out);
 
+/* 设置点位元数据（ABI v3）：prepared/running 可调；点须已注册（否则 NOT_FOUND）；
+ * flags 仅允许 INDURTDB_META_FLAG_*，reserved[4..7] 须为 0，否则 INVALID_ARG。 */
+int rtdbd_embed_set_meta(rtdbd_runtime_t* rt, uint32_t point_id,
+                         const rtdbd_meta_payload_t* meta);
+
+/* 本地初始化写（ABI v3）：prepared/running 可调；仅校验已注册点/类型/string 长度/
+ * base_quality 范围与 reserved，不经 policy/dispatch，不归一化 0 时间戳、不推进
+ * epoch、不触发 change sink、不发线缆 NOTIFY；量程位恒 0。逐项 status 给出结果。 */
+int rtdbd_embed_local_init_write(rtdbd_runtime_t* rt,
+                                 const rtdbd_embed_write_req_ex_t* reqs,
+                                 size_t count,
+                                 rtdbd_embed_write_resp_t* out);
+
 /* 按 (partition, name) 查点位 ID；分区白名单拒绝按 NOT_FOUND；
  * name 为空或长度 ≥64 返回 INVALID_ARG。 */
 int rtdbd_embed_find_by_name(rtdbd_runtime_t* rt, uint32_t partition,

@@ -1892,4 +1892,58 @@ TEST(EmbedRuntime, DispatchWriteExCarriesBaseQualityAndRejectsBadCode)
     EXPECT_EQ(INDURTDB_QUALITY_BASE(r3.quality), INDURTDB_QUALITY_GOOD);
 }
 
+TEST(EmbedRuntime, SetMetaAndLocalInitWriteDoNotEmitChangeOrNormalizeTs)
+{
+    EmbedEnv env("meta");
+    env.cfg.config_path = nullptr;
+    env.cfg.normalize_source_ts_ns = true;
+    const uint32_t uid = (uint32_t)getuid();
+    ChangeCapture changes;
+    env.cfg.change_fn = on_change;
+    env.cfg.change_ctx = &changes;
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t d = make_def("meta_p0", 0, RTDBD_TYPE_DOUBLE, 3);
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, &d, 1), RTDBD_EMBED_RESULT_OK);
+
+    rtdbd_meta_payload_t m;
+    memset(&m, 0, sizeof(m));
+    m.eur_min = 0.0; m.eur_max = 100.0; m.flags = INDURTDB_META_FLAG_EUR;
+    ASSERT_EQ(rtdbd_embed_set_meta(env.rt, 0, &m), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_meta_payload_t got;
+    memset(&got, 0, sizeof(got));
+    ASSERT_EQ(rtdbd_embed_get_meta(env.rt, 0, &got), RTDBD_EMBED_RESULT_OK);
+    EXPECT_DOUBLE_EQ(got.eur_max, 100.0);
+
+    rtdbd_embed_write_req_ex_t w;
+    memset(&w, 0, sizeof(w));
+    w.base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(150.0), 0u, uid);
+    w.base_quality = INDURTDB_QUALITY_BAD;
+    rtdbd_embed_write_resp_t r;
+    memset(&r, 0, sizeof(r));
+    ASSERT_EQ(rtdbd_embed_local_init_write(env.rt, &w, 1, &r), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(r.status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(r.effective_source_ts_ns, 0u); /* 不做 0 时间戳归一化 */
+    EXPECT_EQ(changes.events.size(), 0u);    /* 不触发 change sink */
+    rtdbd_get_resp_t g;
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 0, &g), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(g.quality), INDURTDB_QUALITY_BAD);
+    EXPECT_EQ(g.source_ts_ns, 0u);
+
+    /* 正常 dispatch 写仍可用，且量程位与基础质量合成 */
+    w.base_quality = INDURTDB_QUALITY_BAD;
+    rtdbd_embed_write_resp_t r2;
+    ASSERT_EQ(rtdbd_embed_dispatch_write_ex(env.rt, &w, 1, &r2), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(r2.status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(r2.quality), INDURTDB_QUALITY_BAD);
+    EXPECT_EQ(INDURTDB_QUALITY_LIMIT(r2.quality), INDURTDB_LIMIT_HIGH);
+    EXPECT_EQ(changes.events.size(), 1u);
+
+    /* 非法 meta flags 拒绝 */
+    rtdbd_meta_payload_t bad = m;
+    bad.flags = (1u << 20);
+    EXPECT_EQ(rtdbd_embed_set_meta(env.rt, 0, &bad), RTDBD_EMBED_RESULT_INVALID_ARG);
+}
+
 }  // namespace

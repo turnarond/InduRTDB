@@ -3596,6 +3596,75 @@ int rtdbd_embed_dispatch_write_ex(rtdbd_runtime_t* rt,
     return RTDBD_EMBED_RESULT_OK;
 }
 
+int rtdbd_embed_local_init_write(rtdbd_runtime_t* rt,
+                                 const rtdbd_embed_write_req_ex_t* reqs,
+                                 size_t count,
+                                 rtdbd_embed_write_resp_t* out)
+{
+    if (!rt || !reqs || !out) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    if (count == 0u || count > RTDBD_BATCH_MAX || count > g_max_batch) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_write_req_ex_t* r = &reqs[i];
+        memset(&out[i], 0, sizeof(out[i]));
+        out[i].point_id = r->base.point_id;
+        bool reserved_ok = true;
+        for (size_t k = 0; k < sizeof(r->reserved); ++k) {
+            if (r->reserved[k] != 0u) {
+                reserved_ok = false;
+                break;
+            }
+        }
+        if (!reserved_ok || r->base_quality > INDURTDB_QUALITY_CONFIG_ERROR) {
+            out[i].status = RTDBD_EMBED_RESULT_INVALID_ARG;
+            continue;
+        }
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, r->base.point_id, &pt) != 0 ||
+            pt.name[0] == '\0') {
+            out[i].status = RTDBD_EMBED_RESULT_NOT_FOUND;
+            continue;
+        }
+        if (r->base.type != pt.type) {
+            out[i].status = RTDBD_EMBED_RESULT_TYPE_MISMATCH;
+            continue;
+        }
+        if (r->base.type == RTDBD_TYPE_STRING &&
+            strnlen(r->base.value_str, RTDBD_EMBED_VALUE_STR_MAX) >=
+                RTDBD_EMBED_VALUE_STR_MAX) {
+            out[i].status = RTDBD_EMBED_RESULT_STRING_TOO_LONG;
+            continue;
+        }
+        const void* val_ptr = (r->base.type == RTDBD_TYPE_STRING)
+                                  ? (const void*)r->base.value_str
+                                  : (const void*)&r->base.value_bits;
+        uint8_t quality = INDURTDB_QUALITY_MAKE(r->base_quality, 0);
+        int rc = indurtdb_h_write_quality_ts(g_h, r->base.point_id, r->base.type,
+                                             val_ptr, r->base.source_ts_ns, quality);
+        if (rc != INDURTDB_OK) {
+            if (rc == INDURTDB_ERR_READ_ONLY) out[i].status = RTDBD_EMBED_RESULT_READ_ONLY;
+            else if (rc == INDURTDB_ERR_BUSY) out[i].status = RTDBD_EMBED_RESULT_BUSY;
+            else if (rc == INDURTDB_ERR_ARG) out[i].status = RTDBD_EMBED_RESULT_INVALID_ARG;
+            else out[i].status = RTDBD_EMBED_RESULT_INTERNAL;
+            continue;
+        }
+        out[i].status = RTDBD_EMBED_RESULT_OK;
+        out[i].effective_source_ts_ns = r->base.source_ts_ns;
+        out[i].type = r->base.type;
+        out[i].quality = quality;
+        indurtdb_point_t after;
+        if (indurtdb_h_read_point(g_h, r->base.point_id, &after) == 0) {
+            out[i].timestamp_ns = after.timestamp_ns;
+            out[i].effective_source_ts_ns = after.source_timestamp_ns;
+            out[i].quality = after.quality;
+        }
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
 static uint16_t embed_read_one(uint32_t point_id, rtdbd_get_resp_t* out)
 {
     uint8_t buf[sizeof(rtdbd_get_resp_t)];
@@ -3675,6 +3744,39 @@ int rtdbd_embed_get_meta(rtdbd_runtime_t* rt, uint32_t point_id,
     }
     uint16_t st = rtdbd_dispatch_meta(g_h, point_id, out);
     return embed_result_from_st(st);
+}
+
+int rtdbd_embed_set_meta(rtdbd_runtime_t* rt, uint32_t point_id,
+                         const rtdbd_meta_payload_t* meta)
+{
+    if (!rt || !meta) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    const uint32_t allowed = INDURTDB_META_FLAG_EUR |
+                             INDURTDB_META_FLAG_DEADBAND |
+                             INDURTDB_META_FLAG_DEADBAND_PCT |
+                             INDURTDB_META_FLAG_TIMEOUT;
+    if ((meta->flags & ~allowed) != 0u) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    for (int k = 4; k < 8; ++k) {
+        if (meta->reserved[k] != 0u) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    indurtdb_point_t pt;
+    if (indurtdb_h_read_point(g_h, point_id, &pt) != 0 || pt.name[0] == '\0') {
+        return RTDBD_EMBED_RESULT_NOT_FOUND;
+    }
+    indurtdb_meta_t im;
+    memset(&im, 0, sizeof(im));
+    im.eur_min = meta->eur_min;
+    im.eur_max = meta->eur_max;
+    im.deadband = meta->deadband;
+    im.flags = meta->flags;
+    memcpy(im.reserved, meta->reserved, sizeof(meta->reserved));
+    int rc = indurtdb_h_set_meta(g_h, point_id, &im);
+    if (rc == INDURTDB_OK) return RTDBD_EMBED_RESULT_OK;
+    if (rc == INDURTDB_ERR_ARG) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rc == INDURTDB_ERR_BUSY) return RTDBD_EMBED_RESULT_BUSY;
+    if (rc == INDURTDB_ERR_NOT_FOUND) return RTDBD_EMBED_RESULT_NOT_FOUND;
+    return RTDBD_EMBED_RESULT_INTERNAL;
 }
 
 int rtdbd_embed_find_by_name(rtdbd_runtime_t* rt, uint32_t partition,
