@@ -4,7 +4,7 @@ All notable changes to InduRTDB.
 
 ---
 
-## [Unreleased] — 全量快照 >10 万点 / 拉取 epoch 钉住 / 点级 LWW / 大表拉取停滞（issue #35 / #36 / #34 / #38）
+## [3.13.0] — 2026-12-30「共享宿主库 rtdbd_host 与 rtdbd_embed ABI v3」（含 issue #35/#36/#34/#38/#42/#44/#31 未发布变更）
 
 ### Added（v3.13 — 共享宿主库 rtdbd_host 与 rtdbd_embed ABI v3）
 

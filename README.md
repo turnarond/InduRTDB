@@ -1,6 +1,6 @@
 # InduRTDB — Industrial Real-Time Database
 
-> **当前版本 v3.12.1（正式版 `v3.12.1`）**：B 段 P3/P6/P7/P8/P9/P10/P11 七项均按现场机器证据置 `measured`，发布门归零（`release_gate.py --conditions` FAIL=0）；`check_all.sh` ALL GREEN、OFF ctest 80/80、发布时 API 117（issue #42 新增 `indurtdb_h_detach` 后当前为 118）。已合入 `main`/`release/v3.12`；正式 tag 与推送状态见 [`CHANGELOG`](./CHANGELOG.md)。历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。详见 [`交付说明-v3.12.1`](./docs/交付说明-v3.12.1.md)。
+> **当前版本 v3.13.0（正式版 `v3.13.0`）**：`rtdbd_embed` 公共头升至 ABI v3（带基础质量宿主写 `dispatch_write_ex`、`set_meta`、`local_init_write`、运行期 `catalog_append`、选源 `struct_hash` 同构拒收），新增产品无关共享宿主库 `rtdbd_host`（`InduRTDB::rtdbd_host`）；`check_all.sh` ALL GREEN、OFF ctest 88/88、公开 API 118（62+56）不变。正式 tag 与推送状态见 [`CHANGELOG`](./CHANGELOG.md)；历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。详见 [`交付说明-v3.13.0`](./docs/交付说明-v3.13.0.md)。
 
 **纯 C11 实现** 的工业实时数据库,面向边缘控制的超低延迟、多进程共享内存数据中枢。
 
