@@ -9,10 +9,12 @@
 #include "rtdbd_host/embedded_runtime.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <sys/mman.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -135,4 +137,94 @@ TEST(HostEmbeddedRuntime, PrepareStartWriteQualityMetaInitialAndAppend)
     auto lr = rt.List(req);
     ASSERT_EQ(lr.points.size(), 3u);
     ASSERT_TRUE(rt.Stop(rtdbd::host::StopMode::kPreserve, &err)) << err;
+}
+
+struct CaptureSink : rtdbd::host::ChangeSink {
+    std::vector<rtdbd::host::ChangeEvent> events;
+    void OnPointChanged(const rtdbd::host::ChangeEvent& e) override {
+        events.push_back(e);
+    }
+};
+
+TEST(HostEmbeddedRuntime, ChangeSinkSuppressAndPreserveRestartKeepsValues)
+{
+    TempRuntimeEnv env("host_ut_chg");
+    auto defs = MakeDefaultDefs();
+    rtdbd::host::EmbeddedRuntime rt;
+    std::string err;
+    CaptureSink sink;
+    ASSERT_TRUE(rt.Prepare(env.config(), defs, &err)) << err;
+    rt.SetChangeSink(&sink);
+    ASSERT_TRUE(rt.Start(&err)) << err;
+    EXPECT_EQ(sink.events.size(), 0u); /* 本地初始化初值不发变更通知 */
+
+    rtdbd::host::WriteItem w{"p_double",
+        rtdbd::host::PointValue::MakeDouble(150.0), 0, INDURTDB_QUALITY_BAD};
+    ASSERT_TRUE(rt.Write({w}, 1000).results[0].ok);
+    ASSERT_EQ(sink.events.size(), 1u);
+    EXPECT_EQ(sink.events[0].origin, rtdbd::host::ChangeOrigin::kDispatch);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(sink.events[0].quality), INDURTDB_QUALITY_BAD);
+    EXPECT_EQ(INDURTDB_QUALITY_LIMIT(sink.events[0].quality), INDURTDB_LIMIT_HIGH);
+
+    /* 同值同质量重复写：抑制通知 */
+    ASSERT_TRUE(rt.Write({w}, 1000).results[0].ok);
+    EXPECT_EQ(sink.events.size(), 1u);
+
+    /* 质量变化：触发通知 */
+    w.base_quality = INDURTDB_QUALITY_GOOD;
+    ASSERT_TRUE(rt.Write({w}, 1000).results[0].ok);
+    ASSERT_EQ(sink.events.size(), 2u);
+
+    /* SetChangeSink(nullptr) 后不再通知 */
+    rt.SetChangeSink(nullptr);
+    w.base_quality = INDURTDB_QUALITY_BAD;
+    ASSERT_TRUE(rt.Write({w}, 1000).results[0].ok);
+    EXPECT_EQ(sink.events.size(), 2u);
+
+    ASSERT_TRUE(rt.Stop(rtdbd::host::StopMode::kPreserve, &err)) << err;
+
+    /* 同 catalog 保段重启：值保留 150.0/BAD，不被 initial(0/NotInitialized) 覆盖 */
+    rtdbd::host::EmbeddedRuntime rt2;
+    ASSERT_TRUE(rt2.Prepare(env.config(), defs, &err)) << err;
+    ASSERT_TRUE(rt2.Start(&err)) << err;
+    auto g = rt2.Read({"p_double"});
+    ASSERT_EQ(g.results.size(), 1u);
+    ASSERT_TRUE(g.results[0].ok);
+    EXPECT_DOUBLE_EQ(g.results[0].value.f64_value, 150.0);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(g.results[0].quality), INDURTDB_QUALITY_BAD);
+    ASSERT_TRUE(rt2.Stop(rtdbd::host::StopMode::kDestroy, &err)) << err;
+}
+
+struct ReentrantSink : rtdbd::host::ChangeSink {
+    rtdbd::host::Runtime* runtime = nullptr;
+    std::atomic<bool> done{false};
+    int read_code = 0;
+    void OnPointChanged(const rtdbd::host::ChangeEvent&) override {
+        auto r = runtime->Read({"p_double"});
+        read_code = r.request_code;
+        done.store(true);
+    }
+};
+
+TEST(HostEmbeddedRuntime, CallbackReentrancyIsRejectedWithoutDeadlock)
+{
+    TempRuntimeEnv env("host_ut_re");
+    auto defs = MakeDefaultDefs();
+    rtdbd::host::EmbeddedRuntime rt;
+    std::string err;
+    ASSERT_TRUE(rt.Prepare(env.config(), defs, &err)) << err;
+    ReentrantSink sink;
+    sink.runtime = &rt;
+    rt.SetChangeSink(&sink);
+    ASSERT_TRUE(rt.Start(&err)) << err;
+    rtdbd::host::WriteItem w{"p_double",
+        rtdbd::host::PointValue::MakeDouble(1.0), 0, INDURTDB_QUALITY_GOOD};
+    ASSERT_TRUE(rt.Write({w}, 1000).results[0].ok);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!sink.done.load() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(sink.done.load());
+    EXPECT_NE(sink.read_code, 0); /* 回调内重入被拒绝（对应 datahub 50001 语义） */
+    ASSERT_TRUE(rt.Stop(rtdbd::host::StopMode::kDestroy, &err)) << err;
 }
