@@ -8,3 +8,11 @@ target_link_libraries(test_host_point_model PRIVATE
 set_target_properties(test_host_point_model PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME test_host_point_model COMMAND test_host_point_model)
+
+add_executable(test_host_embedded_runtime test_host_embedded_runtime.cpp)
+target_link_libraries(test_host_embedded_runtime PRIVATE
+    rtdbd_host
+    GTest::gtest GTest::gtest_main)
+set_target_properties(test_host_embedded_runtime PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME test_host_embedded_runtime COMMAND test_host_embedded_runtime)

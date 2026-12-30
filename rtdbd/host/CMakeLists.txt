@@ -1,6 +1,7 @@
 # rtdbd_host —— 产品无关的共享宿主库（点模型 / Runtime 端口 / EmbeddedRuntime / FakeRuntime）
 add_library(rtdbd_host STATIC
     src/fake_runtime.cpp
+    src/embedded_runtime.cpp
 )
 add_library(InduRTDB::rtdbd_host ALIAS rtdbd_host)
 target_include_directories(rtdbd_host PUBLIC
