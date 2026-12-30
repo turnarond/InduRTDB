@@ -24,19 +24,26 @@ static void digest_hex(uint64_t sh, uint64_t vd, uint32_t n, char *out, size_t c
                    (unsigned long long)sh, (unsigned long long)vd, (unsigned)n);
 }
 
-bool rtdbd_select_source(const rtdbd_source_candidate_t *cands, uint32_t n,
-                         rtdbd_source_result_t *out, const char *local_digest_hex)
+bool rtdbd_select_source_ex(const rtdbd_source_candidate_t *cands, uint32_t n,
+                            uint64_t local_struct_hash, bool check_struct_hash,
+                            rtdbd_source_result_t *out, const char *local_digest_hex)
 {
     if (!cands || n == 0u || !out) return false;
     memset(out, 0, sizeof(*out));
     const rtdbd_source_candidate_t *win = NULL;
+    uint32_t matched = 0u;
     for (uint32_t i = 0; i < n; ++i) {
         if (!cands[i].valid) continue;
         out->candidate_count++;
+        if (check_struct_hash && cands[i].struct_hash != local_struct_hash) {
+            out->struct_mismatch_dropped++;
+            continue;
+        }
+        matched++;
         if (!win || compare_epoch_node(&cands[i], win) > 0) win = &cands[i];
     }
-    if (!win) return false; /* 全部 invalid：拒绝裁决（不制造伪胜者） */
-    out->valid_candidate_count = out->candidate_count;
+    if (!win) return false; /* 全部 invalid/不同构：拒绝裁决（不制造伪胜者） */
+    out->valid_candidate_count = matched;
     out->winner_epoch = win->epoch;
     size_t nlen = strlen(win->node_id);
     if (nlen >= sizeof(out->winner_node_id)) nlen = sizeof(out->winner_node_id) - 1u;
@@ -56,6 +63,12 @@ bool rtdbd_select_source(const rtdbd_source_candidate_t *cands, uint32_t n,
     return true;
 }
 
+bool rtdbd_select_source(const rtdbd_source_candidate_t *cands, uint32_t n,
+                         rtdbd_source_result_t *out, const char *local_digest_hex)
+{
+    return rtdbd_select_source_ex(cands, n, 0u, false, out, local_digest_hex);
+}
+
 bool rtdbd_select_source_json(const rtdbd_source_result_t *res, char *buf, size_t cap)
 {
     if (!res || !buf || cap < 256u) return false;
@@ -64,10 +77,12 @@ bool rtdbd_select_source_json(const rtdbd_source_result_t *res, char *buf, size_
         "\"winner_digest_hex\":\"%s\",\"selected_source_digest_hex\":\"%s\","
         "\"valid_candidate_count\":%u,\"candidate_count\":%u,"
         "\"duplicate_dropped\":%u,\"truncated\":%u,"
+        "\"struct_mismatch_dropped\":%u,"
         "\"evidence_kind\":\"logic-only\"}",
         (unsigned long long)res->winner_epoch, res->winner_node_id,
         res->winner_digest_hex, res->selected_source_digest_hex,
         res->valid_candidate_count, res->candidate_count,
-        res->duplicate_dropped, res->truncated);
+        res->duplicate_dropped, res->truncated,
+        res->struct_mismatch_dropped);
     return k > 0 && (size_t)k < cap;
 }

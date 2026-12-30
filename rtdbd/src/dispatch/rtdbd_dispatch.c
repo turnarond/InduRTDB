@@ -161,8 +161,8 @@ static uint8_t dispatch_write_core(indurtdb_t *h, const irt_policy_t *policy,
         eff_src = realtime_now_ns();
     }
 
-    /* 一次性落值 + 量程位（quality 基础码恒为 GOOD） */
-    uint8_t quality = INDURTDB_QUALITY_MAKE(INDURTDB_QUALITY_GOOD, lim);
+    /* 一次性落值 + 量程位（基础码由调用方提供，旧调用 memset 0 = GOOD；issue #45） */
+    uint8_t quality = INDURTDB_QUALITY_MAKE(w->base_quality, lim);
     const void *val_ptr = (w->type == RTDBD_TYPE_STRING)
                               ? (const void *)w->value_str
                               : (const void *)&w->value_bits;

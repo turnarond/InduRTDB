@@ -37,6 +37,7 @@ typedef struct {
     uint32_t candidate_count;
     uint32_t duplicate_dropped;
     uint32_t truncated;
+    uint32_t struct_mismatch_dropped; /* 因 struct_hash 不一致被剔除的候选数 */
 } rtdbd_source_result_t;
 
 /* 全量候选中按归一化 (epoch,node_id) 取最大；boot_id 不参与。
@@ -44,6 +45,13 @@ typedef struct {
  * 成功 true；cands 为空或 out 为 NULL 返回 false。 */
 bool rtdbd_select_source(const rtdbd_source_candidate_t *cands, uint32_t n,
                          rtdbd_source_result_t *out, const char *local_digest_hex);
+
+/* 带同构门槛的选源：check_struct_hash 为 true 时，struct_hash 与本机不一致的
+ * valid 候选不参与选源并计入 struct_mismatch_dropped；无匹配候选返回 false
+ * （不制造伪胜者）。rtdbd_select_source 等价于 check_struct_hash=false。 */
+bool rtdbd_select_source_ex(const rtdbd_source_candidate_t *cands, uint32_t n,
+                            uint64_t local_struct_hash, bool check_struct_hash,
+                            rtdbd_source_result_t *out, const char *local_digest_hex);
 
 /* JSON 结论（evidence_kind:"logic-only"；禁含 P10 三字段名）。 */
 bool rtdbd_select_source_json(const rtdbd_source_result_t *res, char *buf, size_t cap);

@@ -43,6 +43,7 @@
 #include "vsoa/vsoa_adapter.h"
 #include "vsoa/vsoa_connector.h" /* S2b：peer connector fd 合并 */
 #include "cluster/rtdbd_select_source.h" /* P10/P11：选源 */
+#include "cluster/rtdbd_digest.h" /* 选源同构门槛：本机 struct_hash */
 #include <arpa/inet.h>    /* S2b：--vsoa-bind 具体 IPv4 校验 */
 #include <sys/select.h>   /* FD_SETSIZE / fd_set：§8.3-3 单线程统一 poll 用 */
 #endif
@@ -2036,6 +2037,24 @@ static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
 /* P10/P11：同步 tick——合并主动/被动候选、选源，胜者非本机且 epoch 更高时
  * 主动分页拉取 /sync/snapshot/full（收齐后回调 S5e apply）。 */
 #ifdef INDURTDB_ENABLE_VSOA
+/* 本机点集结构摘要（struct_hash）：与 vsoa_adapter 的 sync_local_digest 同源，
+ * 遍历已注册命名点。选源按此拒收不同构候选，避免跨点表拉取污染。 */
+static uint64_t rtdbd_local_struct_hash(void)
+{
+    if (!g_h) return 0u;
+    rtdbd_digest_ctx_t ctx;
+    rtdbd_digest_init(&ctx);
+    for (uint32_t id = 0u; id < g_max_points; ++id) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, id, &pt) != 0) continue;
+        if (pt.name[0] == '\0') continue;
+        rtdbd_digest_update(&ctx, &pt);
+    }
+    rtdbd_digest_t d;
+    if (!rtdbd_digest_finalize(&ctx, &d)) return 0u;
+    return d.struct_hash;
+}
+
 static void rtdbd_p10p11_sync_tick(void)
 {
     if (!g_connector || (!g_vsoa && !g_vsoa_peer)) return;
@@ -2069,7 +2088,22 @@ static void rtdbd_p10p11_sync_tick(void)
     rtdbd_sync_stats_set_selection(nc, false, 0u, false);
     if (nc == 0u) return;
     rtdbd_source_result_t res;
-    if (!rtdbd_select_source(cands, nc, &res, NULL)) return;
+    memset(&res, 0, sizeof(res));
+    const bool selected = rtdbd_select_source_ex(
+        cands, nc, rtdbd_local_struct_hash(), true, &res, NULL);
+    /* 异构点表可观测性：struct_hash 不一致的候选被剔除时告警（计数变化才记，
+     * 避免每个 poll 周期刷日志）；全部剔除返回 false 时上层不拉取，不制造伪胜者。 */
+    static uint32_t last_struct_mismatch_dropped = 0u;
+    if (res.struct_mismatch_dropped > 0u &&
+        res.struct_mismatch_dropped != last_struct_mismatch_dropped) {
+        irt_logbuf_emit(&g_logbuf, RTDBD_LOG_WARN,
+                        "P10/P11 select_source rejected %u heterogeneous candidate(s) "
+                        "(struct_hash mismatch), candidates=%u selected=%d",
+                        (unsigned)res.struct_mismatch_dropped, (unsigned)nc,
+                        selected ? 1 : 0);
+    }
+    last_struct_mismatch_dropped = res.struct_mismatch_dropped;
+    if (!selected) return;
     rtdbd_sync_stats_set_selection(nc, true, res.winner_epoch,
                                    strcmp(res.winner_node_id, self) == 0);
     /* 两门 + 非本机（纯判据函数可单测可证伪）：门1 known_max>current 防御观察点遗漏，
@@ -3500,6 +3534,55 @@ static const char* embed_copy_name(char dst[RTDBD_EMBED_NAME_MAX], const char* s
     return dst;
 }
 
+static void embed_dispatch_write_one(const rtdbd_embed_write_req_t* req,
+                                     uint8_t base_quality,
+                                     rtdbd_embed_write_resp_t* out)
+{
+    memset(out, 0, sizeof(*out));
+    out->point_id = req->point_id;
+
+    rtdbd_dispatch_write_req_t dw;
+    memset(&dw, 0, sizeof(dw));
+    dw.point_id     = req->point_id;
+    dw.type         = req->type;
+    dw.value_bits   = req->value_bits;
+    memcpy(dw.value_str, req->value_str, sizeof(dw.value_str));
+    dw.source_ts_ns = req->source_ts_ns;
+    dw.base_quality = base_quality;
+
+    indurtdb_meta_t meta;
+    rtdbd_dispatch_write_result_t res;
+    memset(&meta, 0, sizeof(meta));
+    memset(&res, 0, sizeof(res));
+    uint8_t st = rtdbd_dispatch_write_ex(g_h, &g_policy, &g_conf, &dw,
+                                         req->uid, req->partition,
+                                         &meta, &res);
+    out->status = embed_result_from_dispatch(st);
+    if (st == RTDBD_DISPATCH_WR_OK) {
+        out->effective_source_ts_ns = res.effective_source_ts_ns;
+        out->timestamp_ns = res.timestamp_ns;
+        out->type = res.effective_type;
+        out->quality = res.quality;
+
+        /* 与 UDS/VSOA 写入口一致：成功写后向已订阅的 UDS/VSOA 会话投递
+         * NOTIFY（RBE 门控/帧内容共用 dispatch）。线缆 NOTIFY 无 value_str，
+         * 故 string 写仅经 change_fn 通知，不发线缆通知。 */
+        if (req->type != RTDBD_TYPE_STRING) {
+            rtdbd_write_req_t lw;
+            memset(&lw, 0, sizeof(lw));
+            lw.point_id     = req->point_id;
+            lw.type         = req->type;
+            lw.value_bits   = req->value_bits;
+            lw.source_ts_ns = req->source_ts_ns;
+            notify_broadcast(g_h, g_conns, g_conn_high, &lw, &meta);
+#ifdef INDURTDB_ENABLE_VSOA
+            /* 仅 admin/双栈前端有可订阅 PLC 客户端；peer SYNC_ONLY 无需投递。 */
+            if (g_vsoa) rtdbd_vsoa_adapter_notify_write(g_vsoa, &lw, &meta);
+#endif
+        }
+    }
+}
+
 int rtdbd_embed_dispatch_write(rtdbd_runtime_t* rt,
                                const rtdbd_embed_write_req_t* reqs,
                                size_t count,
@@ -3512,47 +3595,105 @@ int rtdbd_embed_dispatch_write(rtdbd_runtime_t* rt,
         return RTDBD_EMBED_RESULT_INVALID_ARG;
     }
     for (size_t i = 0; i < count; ++i) {
+        embed_dispatch_write_one(&reqs[i], INDURTDB_QUALITY_GOOD, &out[i]);
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
+int rtdbd_embed_dispatch_write_ex(rtdbd_runtime_t* rt,
+                                  const rtdbd_embed_write_req_ex_t* reqs,
+                                  size_t count,
+                                  rtdbd_embed_write_resp_t* out)
+{
+    if (!rt || !reqs || !out) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_write_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    if (count == 0u || count > RTDBD_BATCH_MAX || count > g_max_batch) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    for (size_t i = 0; i < count; ++i) {
         memset(&out[i], 0, sizeof(out[i]));
-        out[i].point_id = reqs[i].point_id;
-
-        rtdbd_dispatch_write_req_t dw;
-        memset(&dw, 0, sizeof(dw));
-        dw.point_id     = reqs[i].point_id;
-        dw.type         = reqs[i].type;
-        dw.value_bits   = reqs[i].value_bits;
-        memcpy(dw.value_str, reqs[i].value_str, sizeof(dw.value_str));
-        dw.source_ts_ns = reqs[i].source_ts_ns;
-
-        indurtdb_meta_t meta;
-        rtdbd_dispatch_write_result_t res;
-        memset(&meta, 0, sizeof(meta));
-        memset(&res, 0, sizeof(res));
-        uint8_t st = rtdbd_dispatch_write_ex(g_h, &g_policy, &g_conf, &dw,
-                                             reqs[i].uid, reqs[i].partition,
-                                             &meta, &res);
-        out[i].status = embed_result_from_dispatch(st);
-        if (st == RTDBD_DISPATCH_WR_OK) {
-            out[i].effective_source_ts_ns = res.effective_source_ts_ns;
-            out[i].timestamp_ns = res.timestamp_ns;
-            out[i].type = res.effective_type;
-            out[i].quality = res.quality;
-
-            /* 与 UDS/VSOA 写入口一致：成功写后向已订阅的 UDS/VSOA 会话投递
-             * NOTIFY（RBE 门控/帧内容共用 dispatch）。线缆 NOTIFY 无 value_str，
-             * 故 string 写仅经 change_fn 通知，不发线缆通知。 */
-            if (reqs[i].type != RTDBD_TYPE_STRING) {
-                rtdbd_write_req_t lw;
-                memset(&lw, 0, sizeof(lw));
-                lw.point_id     = reqs[i].point_id;
-                lw.type         = reqs[i].type;
-                lw.value_bits   = reqs[i].value_bits;
-                lw.source_ts_ns = reqs[i].source_ts_ns;
-                notify_broadcast(g_h, g_conns, g_conn_high, &lw, &meta);
-#ifdef INDURTDB_ENABLE_VSOA
-                /* 仅 admin/双栈前端有可订阅 PLC 客户端；peer SYNC_ONLY 无需投递。 */
-                if (g_vsoa) rtdbd_vsoa_adapter_notify_write(g_vsoa, &lw, &meta);
-#endif
+        out[i].point_id = reqs[i].base.point_id;
+        bool reserved_ok = true;
+        for (size_t k = 0; k < sizeof(reqs[i].reserved); ++k) {
+            if (reqs[i].reserved[k] != 0u) {
+                reserved_ok = false;
+                break;
             }
+        }
+        if (!reserved_ok || reqs[i].base_quality > INDURTDB_QUALITY_CONFIG_ERROR) {
+            out[i].status = RTDBD_EMBED_RESULT_INVALID_ARG;
+            continue;
+        }
+        embed_dispatch_write_one(&reqs[i].base, reqs[i].base_quality, &out[i]);
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
+int rtdbd_embed_local_init_write(rtdbd_runtime_t* rt,
+                                 const rtdbd_embed_write_req_ex_t* reqs,
+                                 size_t count,
+                                 rtdbd_embed_write_resp_t* out)
+{
+    if (!rt || !reqs || !out) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    if (count == 0u || count > RTDBD_BATCH_MAX || count > g_max_batch) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_write_req_ex_t* r = &reqs[i];
+        memset(&out[i], 0, sizeof(out[i]));
+        out[i].point_id = r->base.point_id;
+        bool reserved_ok = true;
+        for (size_t k = 0; k < sizeof(r->reserved); ++k) {
+            if (r->reserved[k] != 0u) {
+                reserved_ok = false;
+                break;
+            }
+        }
+        if (!reserved_ok || r->base_quality > INDURTDB_QUALITY_CONFIG_ERROR) {
+            out[i].status = RTDBD_EMBED_RESULT_INVALID_ARG;
+            continue;
+        }
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, r->base.point_id, &pt) != 0 ||
+            pt.name[0] == '\0') {
+            out[i].status = RTDBD_EMBED_RESULT_NOT_FOUND;
+            continue;
+        }
+        if (r->base.type != pt.type) {
+            out[i].status = RTDBD_EMBED_RESULT_TYPE_MISMATCH;
+            continue;
+        }
+        if (r->base.type == RTDBD_TYPE_STRING &&
+            strnlen(r->base.value_str, RTDBD_EMBED_VALUE_STR_MAX) >=
+                RTDBD_EMBED_VALUE_STR_MAX) {
+            out[i].status = RTDBD_EMBED_RESULT_STRING_TOO_LONG;
+            continue;
+        }
+        const void* val_ptr = (r->base.type == RTDBD_TYPE_STRING)
+                                  ? (const void*)r->base.value_str
+                                  : (const void*)&r->base.value_bits;
+        uint8_t quality = INDURTDB_QUALITY_MAKE(r->base_quality, 0);
+        int rc = indurtdb_h_write_quality_ts(g_h, r->base.point_id, r->base.type,
+                                             val_ptr, r->base.source_ts_ns, quality);
+        if (rc != INDURTDB_OK) {
+            if (rc == INDURTDB_ERR_READ_ONLY) out[i].status = RTDBD_EMBED_RESULT_READ_ONLY;
+            else if (rc == INDURTDB_ERR_BUSY) out[i].status = RTDBD_EMBED_RESULT_BUSY;
+            else if (rc == INDURTDB_ERR_ARG) out[i].status = RTDBD_EMBED_RESULT_INVALID_ARG;
+            else out[i].status = RTDBD_EMBED_RESULT_INTERNAL;
+            continue;
+        }
+        out[i].status = RTDBD_EMBED_RESULT_OK;
+        out[i].effective_source_ts_ns = r->base.source_ts_ns;
+        out[i].type = r->base.type;
+        out[i].quality = quality;
+        indurtdb_point_t after;
+        if (indurtdb_h_read_point(g_h, r->base.point_id, &after) == 0) {
+            out[i].timestamp_ns = after.timestamp_ns;
+            out[i].effective_source_ts_ns = after.source_timestamp_ns;
+            out[i].quality = after.quality;
         }
     }
     return RTDBD_EMBED_RESULT_OK;
@@ -3637,6 +3778,39 @@ int rtdbd_embed_get_meta(rtdbd_runtime_t* rt, uint32_t point_id,
     }
     uint16_t st = rtdbd_dispatch_meta(g_h, point_id, out);
     return embed_result_from_st(st);
+}
+
+int rtdbd_embed_set_meta(rtdbd_runtime_t* rt, uint32_t point_id,
+                         const rtdbd_meta_payload_t* meta)
+{
+    if (!rt || !meta) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    const uint32_t allowed = INDURTDB_META_FLAG_EUR |
+                             INDURTDB_META_FLAG_DEADBAND |
+                             INDURTDB_META_FLAG_DEADBAND_PCT |
+                             INDURTDB_META_FLAG_TIMEOUT;
+    if ((meta->flags & ~allowed) != 0u) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    for (int k = 4; k < 8; ++k) {
+        if (meta->reserved[k] != 0u) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+    indurtdb_point_t pt;
+    if (indurtdb_h_read_point(g_h, point_id, &pt) != 0 || pt.name[0] == '\0') {
+        return RTDBD_EMBED_RESULT_NOT_FOUND;
+    }
+    indurtdb_meta_t im;
+    memset(&im, 0, sizeof(im));
+    im.eur_min = meta->eur_min;
+    im.eur_max = meta->eur_max;
+    im.deadband = meta->deadband;
+    im.flags = meta->flags;
+    memcpy(im.reserved, meta->reserved, sizeof(meta->reserved));
+    int rc = indurtdb_h_set_meta(g_h, point_id, &im);
+    if (rc == INDURTDB_OK) return RTDBD_EMBED_RESULT_OK;
+    if (rc == INDURTDB_ERR_ARG) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rc == INDURTDB_ERR_BUSY) return RTDBD_EMBED_RESULT_BUSY;
+    if (rc == INDURTDB_ERR_NOT_FOUND) return RTDBD_EMBED_RESULT_NOT_FOUND;
+    return RTDBD_EMBED_RESULT_INTERNAL;
 }
 
 int rtdbd_embed_find_by_name(rtdbd_runtime_t* rt, uint32_t partition,
@@ -3941,6 +4115,78 @@ int rtdbd_embed_catalog_register(rtdbd_runtime_t* rt,
                                             d->name, (int)d->type, (int)d->access);
         if (rc == INDURTDB_OK) continue;
         /* 落库阶段意外失败：逆序回滚本批已创建点（prepared 阶段 delta 未启用） */
+        for (size_t j = i; j > 0u; --j) {
+            const rtdbd_embed_point_def_t* done = &defs[j - 1u];
+            (void)indurtdb_h_delete_point_in(g_h, done->partition, done->point_id);
+        }
+        if (rc == INDURTDB_ERR_FULL) return RTDBD_EMBED_RESULT_FULL;
+        if (rc == INDURTDB_ERR_BUSY) return RTDBD_EMBED_RESULT_BUSY;
+        if (rc == INDURTDB_ERR_ARG)  return RTDBD_EMBED_RESULT_INVALID_ARG;
+        return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+    return RTDBD_EMBED_RESULT_OK;
+}
+
+int rtdbd_embed_catalog_append(rtdbd_runtime_t* rt,
+                               const rtdbd_embed_point_def_t* defs,
+                               size_t count)
+{
+    if (!rt) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt != &g_rt_obj) return RTDBD_EMBED_RESULT_INVALID_ARG;
+    if (rt->stopped) return RTDBD_EMBED_RESULT_STATE;
+    if (!data_read_ready(rt)) return RTDBD_EMBED_RESULT_NOT_READY;
+    if (count == 0u) return RTDBD_EMBED_RESULT_OK;
+    if (!defs) return RTDBD_EMBED_RESULT_INVALID_ARG;
+
+    uint32_t max_registered = 0u;
+    bool any = false;
+    for (uint32_t id = 0; id < g_max_points; ++id) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, id, &pt) != 0) continue;
+        if (pt.name[0] == '\0') continue;
+        any = true;
+        max_registered = id;
+    }
+    const uint32_t base = any ? (max_registered + 1u) : 0u;
+    /* 容量先于定义校验：追加数量超过当前剩余容量时明确返回 FULL（而非把越界
+     * ID 混同为 INVALID_ARG），且不产生任何副作用。 */
+    if ((uint64_t)count > (uint64_t)g_max_points - (uint64_t)base) {
+        return RTDBD_EMBED_RESULT_FULL;
+    }
+
+    int verr = catalog_validate_defs(defs, count);
+    if (verr != RTDBD_EMBED_RESULT_OK) return verr;
+
+    uint32_t min_id = defs[0].point_id;
+    uint32_t max_id = defs[0].point_id;
+    for (size_t i = 1; i < count; ++i) {
+        if (defs[i].point_id < min_id) min_id = defs[i].point_id;
+        if (defs[i].point_id > max_id) max_id = defs[i].point_id;
+    }
+    if (min_id != base || max_id >= g_max_points) {
+        return RTDBD_EMBED_RESULT_INVALID_ARG;
+    }
+
+    /* 与既有槽位/名称冲突预校验（全部通过后才落库，确保零副作用） */
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_point_def_t* d = &defs[i];
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, d->point_id, &pt) != 0) {
+            return RTDBD_EMBED_RESULT_INTERNAL;
+        }
+        if (pt.name[0] != '\0') return RTDBD_EMBED_RESULT_DUPLICATE;
+        uint32_t existing = 0u;
+        int frc = indurtdb_h_find_by_name_in(g_h, d->partition, d->name, &existing);
+        if (frc == INDURTDB_OK) return RTDBD_EMBED_RESULT_DUPLICATE;
+        if (frc == INDURTDB_ERR_BUSY) return RTDBD_EMBED_RESULT_BUSY;
+        if (frc != INDURTDB_ERR_NOT_FOUND) return RTDBD_EMBED_RESULT_INTERNAL;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        const rtdbd_embed_point_def_t* d = &defs[i];
+        int rc = indurtdb_h_create_point_in(g_h, d->partition, d->point_id,
+                                            d->name, (int)d->type, (int)d->access);
+        if (rc == INDURTDB_OK) continue;
         for (size_t j = i; j > 0u; --j) {
             const rtdbd_embed_point_def_t* done = &defs[j - 1u];
             (void)indurtdb_h_delete_point_in(g_h, done->partition, done->point_id);

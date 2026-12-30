@@ -1,6 +1,6 @@
 # InduRTDB — Industrial Real-Time Database
 
-> **当前版本 v3.12.1（正式版 `v3.12.1`）**：B 段 P3/P6/P7/P8/P9/P10/P11 七项均按现场机器证据置 `measured`，发布门归零（`release_gate.py --conditions` FAIL=0）；`check_all.sh` ALL GREEN、OFF ctest 80/80、发布时 API 117（issue #42 新增 `indurtdb_h_detach` 后当前为 118）。已合入 `main`/`release/v3.12`；正式 tag 与推送状态见 [`CHANGELOG`](./CHANGELOG.md)。历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。详见 [`交付说明-v3.12.1`](./docs/交付说明-v3.12.1.md)。
+> **当前版本 v3.13.0（正式版 `v3.13.0`）**：`rtdbd_embed` 公共头升至 ABI v3（带基础质量宿主写 `dispatch_write_ex`、`set_meta`、`local_init_write`、运行期 `catalog_append`、选源 `struct_hash` 同构拒收），新增产品无关共享宿主库 `rtdbd_host`（`InduRTDB::rtdbd_host`）；`check_all.sh` ALL GREEN、OFF ctest 89/89、公开 API 118（62+56）不变。正式 tag 与推送状态见 [`CHANGELOG`](./CHANGELOG.md)；历史边界版 `v3.12.1-fence` / `v3.12.0-fence` 不删除、不移动。详见 [`交付说明-v3.13.0`](./docs/交付说明-v3.13.0.md)。
 
 **纯 C11 实现** 的工业实时数据库,面向边缘控制的超低延迟、多进程共享内存数据中枢。
 
@@ -117,6 +117,15 @@ issue #44 起公共头（ABI v2）进一步提供宿主数据面：`rtdbd_embed_
 `read/batch_read/list/get_meta/find_by_name`、程序化目录 `catalog_scan/validate/register`
 （预启动旧段全量校验、零副作用批量注册）、跨线程 `wakeup`、`RTDBD_EMBED_ABI_VERSION/`
 `RTDBD_EMBED_CAP_*`/`rtdbd_embed_capabilities()`，以及 change 事件 v2（string/source）。
+
+v3.13（公共头 `RTDBD_EMBED_ABI_VERSION=3`）新增带基础质量的宿主写
+`rtdbd_embed_dispatch_write_ex`（`rtdbd_embed_write_req_ex_t` 72B，基础质量与 EURange
+量程位合成）、元数据设置 `rtdbd_embed_set_meta`、本地初始化写
+`rtdbd_embed_local_init_write`（不归一化 0 时间戳/不推进 epoch/不触发通知）、运行期纯追加
+目录 `rtdbd_embed_catalog_append`，以及选源按 `struct_hash` 拒收不同构候选；同时在
+`rtdbd_embed` 之上提供产品无关共享宿主库 `rtdbd_host`（别名 `InduRTDB::rtdbd_host`，公共头
+`<rtdbd_host/*>`：点模型 / Runtime 端口 / EmbeddedRuntime / FakeRuntime），供 datahub 与
+node-server 等宿主共用。
 详见 [`docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md`](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md)。
 
 ### 背压
@@ -198,7 +207,7 @@ v3.1.0 — 纯 C11 重写,C++ API 已移除。共享内存布局与 v2.x 逐字�
 ## 文档
 
 - [集成指南](docs/05-SDK手册/04-集成指南.md) — find_package / pkg-config / FetchContent 三种集成方式
-- [rtdbd 嵌入式运行时指南](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md) — issue #42：rtdbd_embed 库目标、生命周期 API、回调与资源预算
+- [rtdbd 嵌入式运行时指南](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md) — issue #42/#44 + v3.13：rtdbd_embed 库目标、生命周期 API、数据面/质量写/目录追加与 `rtdbd_host` 共享宿主库
 - [完整文档目录](docs/README.md) — 白皮书、设计、API 参考等
 
 ## 许可证

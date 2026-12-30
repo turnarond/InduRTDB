@@ -113,3 +113,38 @@ TEST(RtdbdSelectSource, JsonHasNoP10FieldNamesAndEvidenceKind)
     EXPECT_EQ(j.find("terminal_hash"), std::string::npos);
     EXPECT_EQ(j.find("dict_max_snapshot_match"), std::string::npos);
 }
+
+TEST(SelectSource, StructHashMismatchCandidatesAreDropped)
+{
+    rtdbd_source_candidate_t c[2] = {};
+    c[0].valid = true; c[0].epoch = 9; std::strcpy(c[0].node_id, "aaa"); c[0].struct_hash = 0xBBBBu;
+    c[1].valid = true; c[1].epoch = 5; std::strcpy(c[1].node_id, "zzz"); c[1].struct_hash = 0xAAAAu;
+    rtdbd_source_result_t r;
+    std::memset(&r, 0, sizeof(r));
+    ASSERT_TRUE(rtdbd_select_source_ex(c, 2, 0xAAAAu, true, &r, nullptr));
+    EXPECT_STREQ(r.winner_node_id, "zzz");
+    EXPECT_EQ(r.struct_mismatch_dropped, 1u);
+    EXPECT_EQ(r.valid_candidate_count, 1u);
+
+    c[1].struct_hash = 0xCCCCu;
+    EXPECT_FALSE(rtdbd_select_source_ex(c, 2, 0xAAAAu, true, &r, nullptr));
+    EXPECT_EQ(r.struct_mismatch_dropped, 2u);
+
+    /* 旧接口不启用同构校验，行为不变 */
+    ASSERT_TRUE(rtdbd_select_source(c, 2, &r, nullptr));
+    EXPECT_STREQ(r.winner_node_id, "aaa");
+}
+
+TEST(SelectSource, StructHashMismatchReportedInJson)
+{
+    rtdbd_source_candidate_t c[2] = {};
+    c[0].valid = true; c[0].epoch = 9; std::strcpy(c[0].node_id, "aaa"); c[0].struct_hash = 0xBBBBu;
+    c[1].valid = true; c[1].epoch = 5; std::strcpy(c[1].node_id, "zzz"); c[1].struct_hash = 0xAAAAu;
+    rtdbd_source_result_t r;
+    std::memset(&r, 0, sizeof(r));
+    ASSERT_TRUE(rtdbd_select_source_ex(c, 2, 0xAAAAu, true, &r, nullptr));
+    char buf[1024];
+    ASSERT_TRUE(rtdbd_select_source_json(&r, buf, sizeof(buf)));
+    std::string j(buf);
+    EXPECT_NE(j.find("\"struct_mismatch_dropped\":1"), std::string::npos);
+}

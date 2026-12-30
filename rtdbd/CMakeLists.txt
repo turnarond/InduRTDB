@@ -105,12 +105,21 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(rtdbd PRIVATE -Wall -Wextra -Werror)
 endif()
 
+# 共享宿主库（产品无关，见 rtdbd/host）
+add_subdirectory(host)
+
 # v3.8 D4'：安装 rtdbd；issue #42 同时安装 rtdbd_embed 库与公共头
 # （纳入 InduRTDBTargets 导出，find_package 消费方可链接 InduRTDB::rtdbd_embed）。
+# v3.13：rtdbd_host 共享宿主库与 <rtdbd_host/*> 公共头纳入同一导出集
+# （InduRTDB::rtdbd_host，PUBLIC 依赖 rtdbd_embed）。
 if(INDURTDB_IS_TOP_LEVEL)
     include(GNUInstallDirs)
     install(TARGETS rtdbd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(TARGETS rtdbd_embed EXPORT InduRTDBTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(DIRECTORY include/rtdbd DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(TARGETS rtdbd_host EXPORT InduRTDBTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY host/include/rtdbd_host
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endif()

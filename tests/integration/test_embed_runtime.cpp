@@ -1855,4 +1855,281 @@ TEST(EmbedRuntime, CatalogScale262144AndHostWrites)
     unlink(pol_path.c_str());
 }
 
+TEST(EmbedRuntime, DispatchWriteExCarriesBaseQualityAndRejectsBadCode)
+{
+    EmbedEnv env("bq");
+    env.cfg.config_path = nullptr;
+    const uint32_t uid = (uint32_t)getuid();
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t d = make_def("bq_p0", 0, RTDBD_TYPE_DOUBLE, 3);
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, &d, 1), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_embed_write_req_ex_t w;
+    memset(&w, 0, sizeof(w));
+    w.base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(1.25), 1234u, uid);
+    w.base_quality = INDURTDB_QUALITY_UNCERTAIN; /* 4 */
+    rtdbd_embed_write_resp_t r;
+    memset(&r, 0, sizeof(r));
+    ASSERT_EQ(rtdbd_embed_dispatch_write_ex(env.rt, &w, 1, &r), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(r.status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(r.quality), INDURTDB_QUALITY_UNCERTAIN);
+    rtdbd_get_resp_t g;
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 0, &g), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(g.quality), INDURTDB_QUALITY_UNCERTAIN);
+
+    w.base_quality = 11; /* 非法基础码 */
+    rtdbd_embed_write_resp_t r2;
+    memset(&r2, 0, sizeof(r2));
+    ASSERT_EQ(rtdbd_embed_dispatch_write_ex(env.rt, &w, 1, &r2), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(r2.status, RTDBD_EMBED_RESULT_INVALID_ARG);
+
+    /* 旧入口保持 GOOD */
+    rtdbd_embed_write_req_t old = w.base;
+    rtdbd_embed_write_resp_t r3;
+    memset(&r3, 0, sizeof(r3));
+    ASSERT_EQ(rtdbd_embed_dispatch_write(env.rt, &old, 1, &r3), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(r3.quality), INDURTDB_QUALITY_GOOD);
+}
+
+TEST(EmbedRuntime, SetMetaAndLocalInitWriteDoNotEmitChangeOrNormalizeTs)
+{
+    EmbedEnv env("meta");
+    env.cfg.config_path = nullptr;
+    env.cfg.normalize_source_ts_ns = true;
+    const uint32_t uid = (uint32_t)getuid();
+    ChangeCapture changes;
+    env.cfg.change_fn = on_change;
+    env.cfg.change_ctx = &changes;
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t d = make_def("meta_p0", 0, RTDBD_TYPE_DOUBLE, 3);
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, &d, 1), RTDBD_EMBED_RESULT_OK);
+
+    rtdbd_meta_payload_t m;
+    memset(&m, 0, sizeof(m));
+    m.eur_min = 0.0; m.eur_max = 100.0; m.flags = INDURTDB_META_FLAG_EUR;
+    ASSERT_EQ(rtdbd_embed_set_meta(env.rt, 0, &m), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_meta_payload_t got;
+    memset(&got, 0, sizeof(got));
+    ASSERT_EQ(rtdbd_embed_get_meta(env.rt, 0, &got), RTDBD_EMBED_RESULT_OK);
+    EXPECT_DOUBLE_EQ(got.eur_max, 100.0);
+
+    rtdbd_embed_write_req_ex_t w;
+    memset(&w, 0, sizeof(w));
+    w.base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(150.0), 0u, uid);
+    w.base_quality = INDURTDB_QUALITY_BAD;
+    rtdbd_embed_write_resp_t r;
+    memset(&r, 0, sizeof(r));
+    ASSERT_EQ(rtdbd_embed_local_init_write(env.rt, &w, 1, &r), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(r.status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(r.effective_source_ts_ns, 0u); /* 不做 0 时间戳归一化 */
+    EXPECT_EQ(changes.events.size(), 0u);    /* 不触发 change sink */
+    rtdbd_get_resp_t g;
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 0, &g), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(g.quality), INDURTDB_QUALITY_BAD);
+    EXPECT_EQ(g.source_ts_ns, 0u);
+
+    /* 正常 dispatch 写仍可用，且量程位与基础质量合成 */
+    w.base_quality = INDURTDB_QUALITY_BAD;
+    rtdbd_embed_write_resp_t r2;
+    ASSERT_EQ(rtdbd_embed_dispatch_write_ex(env.rt, &w, 1, &r2), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(r2.status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(r2.quality), INDURTDB_QUALITY_BAD);
+    EXPECT_EQ(INDURTDB_QUALITY_LIMIT(r2.quality), INDURTDB_LIMIT_HIGH);
+    EXPECT_EQ(changes.events.size(), 1u);
+
+    /* 非法 meta flags 拒绝 */
+    rtdbd_meta_payload_t bad = m;
+    bad.flags = (1u << 20);
+    EXPECT_EQ(rtdbd_embed_set_meta(env.rt, 0, &bad), RTDBD_EMBED_RESULT_INVALID_ARG);
+}
+
+TEST(EmbedRuntime, CatalogAppendWhileRunningAndRejectsGaps)
+{
+    EmbedEnv env("app");
+    env.cfg.config_path = nullptr;
+    const uint32_t uid = (uint32_t)getuid();
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t init[2] = {
+        make_def("app_p0", 0, RTDBD_TYPE_INT32, 3),
+        make_def("app_p1", 1, RTDBD_TYPE_INT32, 3),
+    };
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, init, 2), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_embed_point_def_t add[2] = {
+        make_def("app_p2", 2, RTDBD_TYPE_INT32, 3),
+        make_def("app_p3", 3, RTDBD_TYPE_INT32, 3),
+    };
+    ASSERT_EQ(rtdbd_embed_catalog_append(env.rt, add, 2), RTDBD_EMBED_RESULT_OK);
+    rtdbd_embed_write_req_t w = make_wreq(3, RTDBD_TYPE_INT32, 0, 77u, uid);
+    int32_t v = 42; memcpy(&w.value_bits, &v, sizeof(v));
+    rtdbd_embed_write_resp_t r;
+    ASSERT_EQ(rtdbd_embed_dispatch_write(env.rt, &w, 1, &r), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(r.status, RTDBD_EMBED_RESULT_OK);
+
+    /* 空洞 ID（应 4）与非连续批拒收且零副作用 */
+    rtdbd_embed_point_def_t bad_gap = make_def("app_p9", 9, RTDBD_TYPE_INT32, 3);
+    EXPECT_EQ(rtdbd_embed_catalog_append(env.rt, &bad_gap, 1), RTDBD_EMBED_RESULT_INVALID_ARG);
+    rtdbd_embed_point_def_t dup = make_def("app_p2", 4, RTDBD_TYPE_INT32, 3);
+    EXPECT_EQ(rtdbd_embed_catalog_append(env.rt, &dup, 1), RTDBD_EMBED_RESULT_DUPLICATE);
+    rtdbd_get_resp_t g;
+    EXPECT_EQ(rtdbd_embed_read(env.rt, 4, &g), RTDBD_EMBED_RESULT_NOT_FOUND);
+
+    /* 追加后完整目录 validate 无差异 */
+    rtdbd_embed_point_def_t all[5];
+    all[0] = init[0]; all[1] = init[1]; all[2] = add[0]; all[3] = add[1]; all[4] = make_def("app_p4", 4, RTDBD_TYPE_INT32, 3);
+    ASSERT_EQ(rtdbd_embed_catalog_append(env.rt, &all[4], 1), RTDBD_EMBED_RESULT_OK);
+    size_t diffn = 0;
+    EXPECT_EQ(rtdbd_embed_catalog_validate(env.rt, all, 5, nullptr, 0, &diffn),
+              RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(diffn, 0u);
+}
+
+TEST(EmbedRuntime, DispatchWriteExInvalidItemDoesNotPolluteOthers)
+{
+    EmbedEnv env("bqx");
+    env.cfg.config_path = nullptr;
+    const uint32_t uid = (uint32_t)getuid();
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t defs[3] = {
+        make_def("bqx_p0", 0, RTDBD_TYPE_DOUBLE, 3),
+        make_def("bqx_p1", 1, RTDBD_TYPE_DOUBLE, 3),
+        make_def("bqx_p2", 2, RTDBD_TYPE_DOUBLE, 3),
+    };
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, defs, 3), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_embed_write_req_ex_t w[3];
+    memset(w, 0, sizeof(w));
+    w[0].base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(1.0), 100u, uid);
+    w[0].base_quality = INDURTDB_QUALITY_BAD;
+    w[1].base = make_wreq(1, RTDBD_TYPE_DOUBLE, double_bits(2.0), 200u, uid);
+    w[1].base_quality = 12; /* 非法基础码 */
+    w[2].base = make_wreq(2, RTDBD_TYPE_DOUBLE, double_bits(3.0), 300u, uid);
+    w[2].base_quality = INDURTDB_QUALITY_GOOD;
+    rtdbd_embed_write_resp_t out[3];
+    memset(out, 0, sizeof(out));
+    ASSERT_EQ(rtdbd_embed_dispatch_write_ex(env.rt, w, 3, out), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(out[0].status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(out[1].status, RTDBD_EMBED_RESULT_INVALID_ARG);
+    EXPECT_EQ(out[2].status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(out[0].quality), INDURTDB_QUALITY_BAD);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(out[2].quality), INDURTDB_QUALITY_GOOD);
+    rtdbd_get_resp_t g;
+    double v = 0.0;
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 0, &g), RTDBD_EMBED_RESULT_OK);
+    memcpy(&v, &g.value_bits, sizeof(v));
+    EXPECT_DOUBLE_EQ(v, 1.0);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(g.quality), INDURTDB_QUALITY_BAD);
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 1, &g), RTDBD_EMBED_RESULT_OK);
+    memcpy(&v, &g.value_bits, sizeof(v));
+    EXPECT_DOUBLE_EQ(v, 0.0);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(g.quality), INDURTDB_QUALITY_GOOD);
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 2, &g), RTDBD_EMBED_RESULT_OK);
+    memcpy(&v, &g.value_bits, sizeof(v));
+    EXPECT_DOUBLE_EQ(v, 3.0);
+
+    /* 非零 reserved 同样逐项拒绝且不写 */
+    memset(w, 0, sizeof(w));
+    w[0].base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(9.0), 400u, uid);
+    w[0].reserved[0] = 1u;
+    memset(out, 0, sizeof(out));
+    ASSERT_EQ(rtdbd_embed_dispatch_write_ex(env.rt, w, 1, out), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(out[0].status, RTDBD_EMBED_RESULT_INVALID_ARG);
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 0, &g), RTDBD_EMBED_RESULT_OK);
+    memcpy(&v, &g.value_bits, sizeof(v));
+    EXPECT_DOUBLE_EQ(v, 1.0);
+}
+
+TEST(EmbedRuntime, LocalInitWriteRejectsInvalidItemsWithNoSideEffects)
+{
+    EmbedEnv env("li_bad");
+    env.cfg.config_path = nullptr;
+    const uint32_t uid = (uint32_t)getuid();
+    ChangeCapture changes;
+    env.cfg.change_fn = on_change;
+    env.cfg.change_ctx = &changes;
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t defs[3] = {
+        make_def("li_d0", 0, RTDBD_TYPE_DOUBLE, 3),
+        make_def("li_ro", 1, RTDBD_TYPE_DOUBLE, 1),
+        make_def("li_str", 2, RTDBD_TYPE_STRING, 3),
+    };
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, defs, 3), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_embed_write_req_ex_t reqs[6];
+    memset(reqs, 0, sizeof(reqs));
+    reqs[0].base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(5.0), 0u, uid);
+    reqs[0].base_quality = INDURTDB_QUALITY_NOT_INITIALIZED;
+    reqs[1].base = make_wreq(1, RTDBD_TYPE_DOUBLE, double_bits(6.0), 0u, uid);
+    reqs[2].base = make_wreq(0, RTDBD_TYPE_INT32, 1u, 0u, uid);
+    reqs[3].base = make_wreq(2, RTDBD_TYPE_STRING, 0u, 0u, uid);
+    memset(reqs[3].base.value_str, 'a', RTDBD_EMBED_VALUE_STR_MAX);
+    reqs[4].base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(7.0), 0u, uid);
+    reqs[4].base_quality = 11;
+    reqs[5].base = make_wreq(0, RTDBD_TYPE_DOUBLE, double_bits(8.0), 0u, uid);
+    reqs[5].reserved[0] = 1;
+    rtdbd_embed_write_resp_t out[6];
+    memset(out, 0, sizeof(out));
+    ASSERT_EQ(rtdbd_embed_local_init_write(env.rt, reqs, 6, out), RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(out[0].status, RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(out[0].effective_source_ts_ns, 0u);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(out[0].quality), INDURTDB_QUALITY_NOT_INITIALIZED);
+    EXPECT_EQ(out[1].status, RTDBD_EMBED_RESULT_READ_ONLY);
+    EXPECT_EQ(out[2].status, RTDBD_EMBED_RESULT_TYPE_MISMATCH);
+    EXPECT_EQ(out[3].status, RTDBD_EMBED_RESULT_STRING_TOO_LONG);
+    EXPECT_EQ(out[4].status, RTDBD_EMBED_RESULT_INVALID_ARG);
+    EXPECT_EQ(out[5].status, RTDBD_EMBED_RESULT_INVALID_ARG);
+    EXPECT_EQ(changes.events.size(), 0u);
+    rtdbd_get_resp_t g;
+    double v = 0.0;
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 0, &g), RTDBD_EMBED_RESULT_OK);
+    memcpy(&v, &g.value_bits, sizeof(v));
+    EXPECT_DOUBLE_EQ(v, 5.0);
+    EXPECT_EQ(INDURTDB_QUALITY_BASE(g.quality), INDURTDB_QUALITY_NOT_INITIALIZED);
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 1, &g), RTDBD_EMBED_RESULT_OK);
+    memcpy(&v, &g.value_bits, sizeof(v));
+    EXPECT_DOUBLE_EQ(v, 0.0);
+    ASSERT_EQ(rtdbd_embed_read(env.rt, 2, &g), RTDBD_EMBED_RESULT_OK);
+    EXPECT_STREQ(g.value_str, "");
+}
+
+TEST(EmbedRuntime, CatalogAppendReturnsFullWhenCapacityExhaustedAndStoppedIsState)
+{
+    EmbedEnv env("appfull");
+    env.cfg.config_path = nullptr;
+    env.cfg.max_points = 4;
+    ASSERT_EQ(rtdbd_embed_prepare(&env.cfg, &env.rt), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t init[3] = {
+        make_def("full_p0", 0, RTDBD_TYPE_INT32, 3),
+        make_def("full_p1", 1, RTDBD_TYPE_INT32, 3),
+        make_def("full_p2", 2, RTDBD_TYPE_INT32, 3),
+    };
+    ASSERT_EQ(rtdbd_embed_catalog_register(env.rt, init, 3), RTDBD_EMBED_RESULT_OK);
+    ASSERT_EQ(rtdbd_embed_start_prepared(env.rt), RTDBD_EMBED_OK);
+
+    rtdbd_embed_point_def_t over[2] = {
+        make_def("full_p3", 3, RTDBD_TYPE_INT32, 3),
+        make_def("full_p4", 4, RTDBD_TYPE_INT32, 3),
+    };
+    EXPECT_EQ(rtdbd_embed_catalog_append(env.rt, over, 2), RTDBD_EMBED_RESULT_FULL);
+    rtdbd_embed_point_def_t oob = make_def("full_oob", 10, RTDBD_TYPE_INT32, 3);
+    EXPECT_EQ(rtdbd_embed_catalog_append(env.rt, &oob, 1), RTDBD_EMBED_RESULT_INVALID_ARG);
+    rtdbd_get_resp_t g;
+    EXPECT_EQ(rtdbd_embed_read(env.rt, 3, &g), RTDBD_EMBED_RESULT_NOT_FOUND);
+    size_t diffn = 0;
+    EXPECT_EQ(rtdbd_embed_catalog_validate(env.rt, init, 3, nullptr, 0, &diffn),
+              RTDBD_EMBED_RESULT_OK);
+    EXPECT_EQ(diffn, 0u);
+
+    /* 停止态追加返回 STATE */
+    ASSERT_EQ(rtdbd_embed_stop(env.rt, false), RTDBD_EMBED_OK);
+    rtdbd_embed_point_def_t one = make_def("full_p3", 3, RTDBD_TYPE_INT32, 3);
+    EXPECT_EQ(rtdbd_embed_catalog_append(env.rt, &one, 1), RTDBD_EMBED_RESULT_STATE);
+}
+
 }  // namespace

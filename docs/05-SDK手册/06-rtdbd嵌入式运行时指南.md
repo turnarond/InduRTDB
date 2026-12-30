@@ -1,7 +1,7 @@
-# rtdbd 嵌入式运行时指南（issue #42 + #44）
+# rtdbd 嵌入式运行时指南（issue #42 + #44 + v3.13）
 
-> 适用版本：3.12.1（`rtdbd_embed` 静态库 / `<rtdbd/rtdbd_embed.h>`，公共头 ABI
-> `RTDBD_EMBED_ABI_VERSION = 2`）。
+> 适用版本：3.13.0（`rtdbd_embed` 静态库 / `<rtdbd/rtdbd_embed.h>`，公共头 ABI
+> `RTDBD_EMBED_ABI_VERSION = 3`；新增产品无关共享宿主库 `rtdbd_host` / `<rtdbd_host/*>`）。
 > 同一份 rtdbd 运行时支持两种形态：
 > 1. **独立进程**：`rtdbd` 可执行文件（CLI 解析、supervisor、进程信号、退出码映射）；
 > 2. **嵌入宿主**：宿主进程链接 `rtdbd_embed`，按
@@ -13,6 +13,11 @@
 > 128B 均未改变；独立 `rtdbd` 的既有命令行、退出码与行为保持兼容。
 > issue #44 在公共头上新增宿主数据面（dispatch 写/读/列/元数据/查名）、程序化点表注册与
 > 预启动旧段目录校验、跨线程 `wakeup`、能力/版本内省，以及 change 事件 v2（string + 来源）。
+> v3.13（ABI v3）在此基础上新增：带基础质量的宿主写 `rtdbd_embed_dispatch_write_ex`
+> （`rtdbd_embed_write_req_ex_t` 72B）、元数据设置 `rtdbd_embed_set_meta`、不归一化/
+> 不推进 epoch/不通知的本地初始化写 `rtdbd_embed_local_init_write`、运行期纯追加目录
+> `rtdbd_embed_catalog_append`；同步选源按 `struct_hash` 拒收不同构候选；以及共享宿主库
+> `rtdbd_host`（点模型 / Runtime 端口 / EmbeddedRuntime / FakeRuntime，见 §10）。
 
 ---
 
@@ -25,6 +30,7 @@
 | 链接依赖 | 公开链接 `InduRTDB::indurtdb`；`INDURTDB_ENABLE_VSOA=ON` 时额外透传 libvsoa 链接选项 |
 | 安装 | 顶层构建 `cmake --install` 同时安装 `librtdbd_embed.a`、`rtdbd` 可执行与 `include/rtdbd/` |
 | 消费 | `find_package(InduRTDB REQUIRED)` 后 `target_link_libraries(app PRIVATE InduRTDB::rtdbd_embed)` |
+| 共享宿主库（v3.13） | `rtdbd_host`（别名 `InduRTDB::rtdbd_host`，静态库），公共头 `<rtdbd_host/*>`；公开链接 `InduRTDB::rtdbd_embed`，安装并纳入同一 `InduRTDBTargets` 导出集；见 §10 |
 
 > `INDURTDB_BUILD_RTDBD` 默认在顶层构建开启；作为子项目（FetchContent / add_subdirectory）
 > 引入时 rtdbd 相关目标默认关闭（与既有约定一致）。嵌入消费请安装后 `find_package` 或顶层构建。
@@ -156,7 +162,8 @@ sync:
 | `const char *rtdbd_embed_result_strerror(int result)` | 数据面/目录逐项结果码的可读说明 |
 | `uint64_t rtdbd_embed_capabilities(const rtdbd_runtime_t *rt)` | 返回 `RTDBD_EMBED_CAP_*` 编译期能力位集合（`rt` 可为 NULL） |
 | 宿主数据面 API | `rtdbd_embed_dispatch_write/read/batch_read/list/get_meta/find_by_name`（见 §7） |
-| 目录 API | `rtdbd_embed_catalog_scan/validate/register`（见 §7.3） |
+| 质量写/元数据/本地初始化（v3.13） | `rtdbd_embed_dispatch_write_ex`、`rtdbd_embed_set_meta`、`rtdbd_embed_local_init_write`（见 §7.1/§7.2） |
+| 目录 API | `rtdbd_embed_catalog_scan/validate/register/append`（见 §7.3） |
 
 ### 4.2 返回码（`rtdbd_embed_status_t`）
 
@@ -233,6 +240,9 @@ sync:
   `RTDBD_EMBED_ERR_SHM` 并保留旧段。
 - **prepared 状态销毁**：`rtdbd_embed_destroy(rt)` 对既有旧段按 `keep_shm=true` 保段，
   对新创建段执行清理；`rtdbd_embed_stop(rt, keep_shm)` 也可用于 prepared 状态。
+- **v3.13 新增 API 状态面**：`rtdbd_embed_set_meta`、`rtdbd_embed_local_init_write`、
+  `rtdbd_embed_catalog_append` 在 prepared 与 running 均可调用（`data_read_ready`），
+  已停止句柄返回 `NOT_READY`（`catalog_append` 对显式 stopped 句柄返回 `STATE`）。
 
 ---
 
@@ -363,6 +373,30 @@ int rtdbd_embed_dispatch_write(rtdbd_runtime_t *rt,
 - 批量逐项提交、部分失败不回滚；失败项不推进 epoch、不触发 `change_fn`、不计 `n_writes`。
 - 回调内禁止重入任何 `rtdbd_embed_*` API。
 
+#### 7.1.1 带基础质量的宿主写：`rtdbd_embed_dispatch_write_ex`（ABI v3）
+
+```c
+typedef struct {
+    rtdbd_embed_write_req_t base;   /* 64B，与既有 dispatch_write 请求一致 */
+    uint8_t  base_quality;          /* 基础质量码 GOOD(0)..CONFIG_ERROR(10)，不含量程位 */
+    uint8_t  reserved[7];           /* 必须为 0 */
+} rtdbd_embed_write_req_ex_t;       /* 72B */
+
+int rtdbd_embed_dispatch_write_ex(rtdbd_runtime_t *rt,
+                                  const rtdbd_embed_write_req_ex_t *reqs,
+                                  size_t count,
+                                  rtdbd_embed_write_resp_t *out);
+```
+
+- 语义与 `rtdbd_embed_dispatch_write` 等价（policy/分区/EURange/epoch/change_fn/NOTIFY/
+  逐项错误），每次写按 `INDURTDB_QUALITY_MAKE(base_quality, lim)` 合成最终质量：`lim`
+  由点位元数据 `INDURTDB_META_FLAG_EUR` 与 `eur_min/eur_max` 计算（低于下限 `LIMIT_LOW`、
+  高于上限 `LIMIT_HIGH`、区间内 `LIMIT_NONE`）。
+- 逐项校验：`base_quality > INDURTDB_QUALITY_CONFIG_ERROR(10)` 或 `reserved` 任一字节非 0
+  → 该项返回 `RTDBD_EMBED_RESULT_INVALID_ARG`，不写该点、不推进 epoch、不触发通知，其余
+  项继续；成功项在 `rtdbd_embed_write_resp_t.quality` 回传合成后的质量。
+- 旧 `rtdbd_embed_dispatch_write` 行为不变：等价于 `base_quality=GOOD(0)`，结构体 64B 不变。
+
 ### 7.2 读取 / 列表 / 元数据 / 查名
 
 ```c
@@ -376,6 +410,12 @@ int rtdbd_embed_list(rtdbd_runtime_t *rt, uint32_t partition, uint32_t offset,
                      size_t *out_count, uint32_t *next_offset);
 int rtdbd_embed_get_meta(rtdbd_runtime_t *rt, uint32_t point_id,
                          rtdbd_meta_payload_t *out);
+int rtdbd_embed_set_meta(rtdbd_runtime_t *rt, uint32_t point_id,
+                         const rtdbd_meta_payload_t *meta); /* v3.13 / ABI v3 */
+int rtdbd_embed_local_init_write(rtdbd_runtime_t *rt,
+                                 const rtdbd_embed_write_req_ex_t *reqs,
+                                 size_t count,
+                                 rtdbd_embed_write_resp_t *out); /* v3.13 / ABI v3 */
 int rtdbd_embed_find_by_name(rtdbd_runtime_t *rt, uint32_t partition,
                              const char *name, uint32_t *out_point_id);
 ```
@@ -387,10 +427,19 @@ int rtdbd_embed_find_by_name(rtdbd_runtime_t *rt, uint32_t partition,
   `RTDBD_EMBED_CURSOR_END`）。分区白名单语义同 UDS LIST：非法具体分区返回 OK+空；
   `RTDBD_PARTITION_ALL` 不过滤。
 - `get_meta`：返回 32B `rtdbd_meta_payload_t`；未注册/越界返回 `NOT_FOUND`。
+- `set_meta`（v3.13）：prepared/running 可调；先校验 `flags` 仅含
+  `INDURTDB_META_FLAG_EUR/DEADBAND/DEADBAND_PCT/TIMEOUT` 且 `reserved[4..7] == 0`
+  （否则 `INVALID_ARG`），点位须已注册（否则 `NOT_FOUND`）；写入 eur_min/eur_max/deadband/
+  flags 供后续 `dispatch_write_ex` 合成量程位。
+- `local_init_write`（v3.13）：prepared/running 可调；逐项校验已注册点、类型匹配、string
+  ≤31B、`base_quality ≤ 10` 与 `reserved == 0`；成功直接落共享内存，**不归一化 0 时间戳、
+  不推进 epoch、不触发 change sink、不发线缆 NOTIFY**，量程位恒 0（`quality =
+  MAKE(base_quality, 0)`），响应 `effective_source_ts_ns` 回传请求 `source_ts_ns`、
+  `timestamp_ns` 为入库墙钟。用于启动初值/本地初始化，不参与集群同步语义。
 - `find_by_name`：按 `(partition, name)` 查 ID；分区白名单拒绝按 `NOT_FOUND`；空名/长度 ≥64
   返回 `INVALID_ARG`。
-- `read/list/get_meta/find_by_name` 在 prepared 与 running 均可调用；`NOT_READY` 表示运行时
-  尚未 prepare/已停止。
+- `read/list/get_meta/set_meta/local_init_write/find_by_name` 在 prepared 与 running 均可
+  调用；`NOT_READY` 表示运行时尚未 prepare/已停止。
 
 ### 7.3 程序化点表与预启动旧段目录校验
 
@@ -426,6 +475,17 @@ typedef struct {
   1..N 或 0..N-1）、与旧段已有槽位/(partition,name) 不冲突；全部通过后才逐点创建，
   落库阶段意外失败则逆序回滚本批已创建点。任一失败**零副作用**（不创建任何点、不改旧段）。
   `count==0` 返回 OK；running 返回 `STATE`，未就绪返回 `NOT_READY`。
+- **`rtdbd_embed_catalog_append`（v3.13，运行期纯追加）**：
+  ```c
+  int rtdbd_embed_catalog_append(rtdbd_runtime_t *rt,
+                                 const rtdbd_embed_point_def_t *defs,
+                                 size_t count);
+  ```
+  prepared/running 可调（stopped 返回 `STATE`，未就绪 `NOT_READY`）；`count == 0` 返回 OK。
+  定义校验规则同 `catalog_register`；追加 ID 必须从「当前已注册最大 ID + 1」起连续
+  （否则 `INVALID_ARG`），容量不足 `FULL`，重名/重 ID `DUPLICATE`；全部通过后先预检空槽/
+  名称冲突再逐点创建（失败逆序回滚），失败零副作用。**仅支持纯追加**：删除、改类型/权限、
+  重排 ID 仍须停服清段重建（旧段 fail-closed 由 `catalog_validate` 的 EXTRA/MISMATCH 拦截）。
 - **保段重启校验流程**：
   1. `prepare`（attach 旧段）→ `catalog_scan`/`catalog_validate` 与期望目录对比；
   2. 有额外/残留/字段差异时宿主决定拒绝启动或提示重建；可继续 `catalog_register` 补缺失点；
@@ -446,13 +506,15 @@ typedef struct {
 ### 7.5 版本与能力内省
 
 ```c
-#define RTDBD_EMBED_ABI_VERSION 2u
+#define RTDBD_EMBED_ABI_VERSION 3u
 uint64_t rtdbd_embed_capabilities(const rtdbd_runtime_t *rt);
 ```
 
 - `RTDBD_EMBED_ABI_VERSION`：1 为 #43 初始公共头；2 为 #44（change 结构后缀扩展 + 数据面/
-  目录 API）。结构体尺寸由头内静态断言锁死（change 72B / write req 64B / resp 32B /
-  point_def 76B / catalog_diff 156B）。
+  目录 API）；3 为 v3.13（新增 `rtdbd_embed_write_req_ex_t` 72B 与
+  `dispatch_write_ex`/`set_meta`/`local_init_write`/`catalog_append`，既有结构尺寸/偏移
+  不变）。结构体尺寸由头内静态断言锁死（change 72B / write req 64B / write req ex 72B /
+  resp 32B / point_def 76B / catalog_diff 156B）。
 - `RTDBD_EMBED_CAP_*`：`UDS`、`VSOA`、`VSOA_ADMIN`、`VSOA_PEER`、`NORMALIZE_TS`、`STRING`、
   `READ`、`BATCH_READ`、`LIST`、`META`、`FIND_BY_NAME`、`DISPATCH_WRITE`、`CATALOG`、
   `WAKEUP`、`CHANGE_SOURCE`。`rtdbd_embed_capabilities(NULL)`（或运行句柄）返回编译期能力
@@ -619,6 +681,13 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
 - **宿主数据面兼容**：`rtdbd_embed_change_t` 从 32B 扩展为 72B（前 32B 偏移不变），
   `RTDBD_EMBED_ABI_VERSION=2`；`rtdbd_embed_dispatch_write` 数值写额外触发 UDS/VSOA 订阅
   NOTIFY（与写入口共用 RBE 门控），STRING 写因线缆 NOTIFY 无 `value_str` 只触发 `change_fn`。
+  v3.13（ABI v3）保持上述结构尺寸/偏移与旧 API 行为不变，仅追加 `rtdbd_embed_write_req_ex_t`
+  与新函数；旧 ABI v2 消费者可继续使用既有接口。
+- **同步选源同构门槛（v3.13）**：集群选源按候选 `struct_hash` 与本机 struct_hash 比对，
+  不一致的候选不参与选源并计入 `struct_mismatch_dropped`；全部候选不同构时选源返回 false
+  （上层不拉取，不制造伪胜者）。同步 tick 在该计数变化时写 WARN 日志（含剔除数/候选数/
+  是否选中），`rtdbd_select_source_json` 输出 `struct_mismatch_dropped` 字段供诊断。
+  异构点表节点需清段/统一目录后再加入集群。
 - **目录/保段约束**：旧段 `max_points` 与 `max_subscribers` 必须与本次配置完全一致；
   不一致时 attach 被 fail-closed 拒绝（`prepare` 返回 `RTDBD_EMBED_ERR_SHM` 且保留旧段，
   同时规避 issue #31 缺陷 B 的按小尺寸 mmap 越界风险）。
@@ -643,3 +712,100 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
   与 262144 点规模耗时未在本环境实机测量，需现场验证；
   ON 构建同进程多 VSOA server（admin+peer+第三 server）共存已有 spike 证据，但属于 SDK 行为验证
   范围，宿主升级 libvsoa 后需复测。
+
+---
+
+## 10. 共享宿主库 `rtdbd_host`（v3.13）
+
+`rtdbd_host` 是位于 `rtdbd_embed` 之上的产品无关 C++17 宿主库（静态库，
+别名 `InduRTDB::rtdbd_host`，公开链接 `InduRTDB::rtdbd_embed`；头文件安装到
+`<install-prefix>/include/rtdbd_host/`，纳入 `InduRTDBTargets` 导出）。它把
+「点模型 + 运行时端口 + 专用 runtime 线程封装 + 契约替身」抽成两产品线共用内核，
+宿主（datahub / node-server 等）只需实现自己的协议前端与业务适配。
+
+| 公共头 | 内容 |
+|---|---|
+| `<rtdbd_host/point_model.h>` | `PointType`（数值与 `INDURTDB_TYPE_*` 静态锁定：Bool=0/Int32=1/Double=2/String=3/Int64=4/UInt32=5/Float=6）、`PointAccess`（ReadOnly=1/ReadWrite=3）、`PointValue`、`PointMeta`（eur_min/eur_max/deadband/flags/timeout_ms）、`PointDef`（含 `has_meta`/`has_initial`/`initial_quality`）、`ValidatePointValue`、`IsValidPointName` |
+| `<rtdbd_host/change_sink.h>` | `ChangeOrigin`（kDispatch/kSyncApply/kTimeoutQuality）、`ChangeEvent`（point/value/quality/effective_ts_ns/origin/changed）、`ChangeSink` |
+| `<rtdbd_host/runtime.h>` | `StopMode`（kPreserve/kDestroy）、`RuntimeCapabilities`、`RuntimeConfig`、响应类型（`ReadItemResult`/`ReadResponse`/`WriteItem`（含 `base_quality`）/`WriteItemResult`（含 `quality`）/`WriteResponse`/`ListRequest`/`ListResponse`/`PointInfo`）、错误码常量（0/40001/40101/40301/40401/40901/42901/50001）与抽象端口 `Runtime` |
+| `<rtdbd_host/fake_runtime.h>` | `FakeRuntime`：纯内存契约替身（能力全开、生命周期日志、`SetReady`/`SetStorageDown` 注入） |
+| `<rtdbd_host/embedded_runtime.h>` | `RuntimeOptions`、`EmbeddedRuntime`：基于 `rtdbd_embed` 的真实实现 |
+
+### 10.1 端口语义
+
+- `Prepare(config, catalog, &error)` 校验并建立目录/存储；`Start(&error)` 仅 Prepare 成功后
+  允许；`IsReady()` 为 false 时 Read/Write/WriteLocalInit/List 整批返回请求级 40901 且无
+  `results`/`points`；`Stop(mode, &error)` 幂等。宿主目录点名全局唯一（按 name 寻址，
+  不区分 partition 同名点）。
+- `Read` 逐项返回 `value/quality/ts_ns`（`ts_ns` 口径：`source_ts_ns` 非 0 取之，否则入库
+  `timestamp_ns`）；点名非法 40001、未注册 40401。
+- `Write` 最终值语义：逐项校验点名/存在/可写/类型与值（`ValidatePointValue`）/时间戳非负/
+  `base_quality ≤ 10`；单批 `source_ts_ns==0` 共享同一墙钟归一化时刻；逐项回传 effective
+  `source_ts_ns` 与最终 `quality`（含 EURange 量程位）。部分失败不回滚。
+- `WriteLocalInit`：本地初始化写，校验同上但不归一化 0 时间戳、不触发变更通知、量程位恒 0；
+  用于启动初值和本地初始化（不参与集群同步）。
+- `List`：按点名字节序升序 + prefix 过滤 + cursor 严格大于续页 + limit 缺省 256/上限 1024。
+- `AppendCatalog(defs, &error)`：纯追加点表目录（ID 从当前最大 +1 连续）；与 `EmbeddedRuntime`
+  的冻结目录映射同步更新。定义在追加前完整校验（点名/类型/权限/元数据语义/初值与只读
+  冲突等），非法定义不改目录；若极端内部故障导致追加后初值写失败，错误文本会注明目录可能
+  已包含追加点。
+- `SetChangeSink(sink)`：不持有所有权；回调在 runtime 线程同步执行，仅值或质量变化时通知；
+  失败写不通知；回调内重入公共 API 返回 50001（生命周期返回 false）；`Stop` 清空 sink 并
+  join 后无回调。
+
+### 10.2 `EmbeddedRuntime`
+
+- 构造 `EmbeddedRuntime(RuntimeOptions options = {})`；`RuntimeOptions` 含
+  `enable_uds`（默认 true）、`enable_vsoa_admin`/`enable_vsoa_peer`（默认 false）、
+  `normalize_source_ts_ns`（默认 true）、`write_uid`/`write_partition`。与 `RuntimeConfig`
+  同名字段合并规则：构造期 options 非默认值时覆盖 config，否则采用 config 值。
+- 专用 runtime 线程串行执行全部 `rtdbd_embed_*` 调用（任务队列 + `rtdbd_embed_wakeup`，
+  poll 50ms）；公共方法任意线程可调；`Stop` 在 runtime 线程执行并 join。
+- `Prepare`：入口先做完整预检（点名/类型/权限；元数据镜像 `indurtdb_validate_point_meta`
+  语义：EUR 有限且 `min < max`、deadband ≥ 0、百分比 ≤ 100、`TIMEOUT` 位与 `timeout_ms > 0`
+  一致；`initial_quality ≤ 10` 且初值类型/值合法；只读点带 `has_initial` 直接拒绝）→
+  `rtdbd_embed_prepare` → 旧段为空时全量 `catalog_register`；旧段非空时 `catalog_validate`
+  取回**全量**差异（不设 4096 上限，支持大规模纯追加保段重启）：MISSING 按 ID 连续分组
+  `catalog_register` 增量补齐（记为新建点，保留旧点值），EXTRA/MISMATCH fail-closed 返回
+  false 且不改旧段；`has_meta` 的点调用 `rtdbd_embed_set_meta`（`timeout_ms` 小端写入
+  `reserved[0..3]`），既有旧段点先应用元数据（失败回滚旧元数据）再注册 MISSING 点，避免
+  set_meta 失败时旧段已被写入新点。
+- `Start`：`rtdbd_embed_start_prepared` → 仅对本次新建点且 `has_initial` 的点调用
+  `rtdbd_embed_local_init_write` 应用初值（`source_ts_ns=0` 不归一化、不触发变更通知），
+  `Stop(kPreserve)` 后同目录重启的旧点值不会被初值覆盖；初值失败时新建段（旧段无命名点）
+  以 `stop(false)` 清理、既有旧段保留并复位本地状态。
+- `Write` 映射 `rtdbd_embed_dispatch_write_ex`（`base_quality` 与 EURange 量程位合成）；
+  `WriteLocalInit` 映射 `rtdbd_embed_local_init_write`；`AppendCatalog` 映射
+  `rtdbd_embed_catalog_append` 并更新目录映射（运行期追加前已完成元数据/初值/只读校验，
+  running 状态对带初值新点立即本地初始化，prepared 阶段追加则延到 Start 按新建点处理）。
+- `Stop(kPreserve)` 使用 `keep_shm=true`，`Stop(kDestroy)` 使用 `keep_shm=false`；
+  `Capabilities()` 由 `rtdbd_embed_capabilities(NULL)` 映射，不虚报能力位。
+- 错误码映射沿用数据面业务码域：NOT_FOUND/UNREGISTERED→40401；INVALID_ARG/DENIED/
+  READ_ONLY/TYPE_MISMATCH/STRING_TOO_LONG/DUPLICATE 等→40001；BUSY/INTERNAL/STATE/FULL→50001；
+  NOT_READY 提升为请求级 40901。
+
+### 10.3 `FakeRuntime` 与消费方式
+
+- `FakeRuntime` 为纯内存契约替身，`Capabilities()` 全开；支持 `SetReady(bool)`、
+  `SetStorageDown(bool)`、`LifecycleLog()`、`PreparedConfig()`、`PreparedCatalog()`、
+  `PointCount()` 等测试观测接口；语义与端口对齐（生命周期、读写/分页、40901、0 时间戳
+  单批归一化、只读/类型/质量校验、变更回调锁外触发、本地初始化不通知、初值应用）。
+- 消费：
+
+```cmake
+find_package(InduRTDB REQUIRED)
+target_link_libraries(app PRIVATE InduRTDB::rtdbd_host)
+```
+
+```cpp
+#include <rtdbd_host/embedded_runtime.h>
+
+rtdbd::host::RuntimeConfig cfg;
+cfg.instance_name = "my_host";
+cfg.socket_path = "/tmp/my_host.sock";
+cfg.policy_file = "/etc/indurtdb/policy.txt";
+rtdbd::host::EmbeddedRuntime rt;
+std::string err;
+if (!rt.Prepare(cfg, catalog, &err)) { /* 记录 err */ }
+if (!rt.Start(&err)) { /* 记录 err */ }
+```
