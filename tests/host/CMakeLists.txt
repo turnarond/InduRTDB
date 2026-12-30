@@ -1,0 +1,10 @@
+# rtdbd_host 契约测试（纯 C++17，不依赖 VSOA）
+find_package(GTest REQUIRED)
+
+add_executable(test_host_point_model test_host_point_model.cpp)
+target_link_libraries(test_host_point_model PRIVATE
+    rtdbd_host
+    GTest::gtest GTest::gtest_main)
+set_target_properties(test_host_point_model PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME test_host_point_model COMMAND test_host_point_model)
