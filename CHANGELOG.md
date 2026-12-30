@@ -6,6 +6,37 @@ All notable changes to InduRTDB.
 
 ## [Unreleased] — 全量快照 >10 万点 / 拉取 epoch 钉住 / 点级 LWW / 大表拉取停滞（issue #35 / #36 / #34 / #38）
 
+### Added（v3.13 — 共享宿主库 rtdbd_host 与 rtdbd_embed ABI v3）
+
+- **`rtdbd_embed` 公共头 ABI v3（`RTDBD_EMBED_ABI_VERSION=3`）**：新增
+  `rtdbd_embed_write_req_ex_t`（72B，64B 请求 + `base_quality` + 7B 保留）与
+  `rtdbd_embed_dispatch_write_ex`：按 `INDURTDB_QUALITY_MAKE(base_quality, lim)` 合成
+  基础质量（0..10）与 EURange 量程位，非法基础码/非 0 保留逐项 `INVALID_ARG` 且不写其余
+  项继续；旧 `rtdbd_embed_dispatch_write` 保持 64B/GOOD 行为不变。新增
+  `rtdbd_embed_set_meta`（flags 白名单 + 已注册点校验）、`rtdbd_embed_local_init_write`
+  （prepared/running 可调；不归一化 0 时间戳、不推进 epoch、不触发 change sink/NOTIFY，
+  量程位恒 0）、`rtdbd_embed_catalog_append`（prepared/running 运行期纯追加：ID 从当前
+  最大 +1 连续、失败零副作用、失败逆序回滚）。既有结构尺寸/偏移/UDS/VSOA 协议/SHM 布局
+  均不变。
+- **选源同构拒收**：`rtdbd_select_source_ex` 新增同构门槛——候选 `struct_hash` 与本机
+  struct_hash 不一致者不参与选源并计入 `struct_mismatch_dropped`，全部不一致返回 false
+  （上层不拉取）；旧 `rtdbd_select_source` 行为不变；rtdbd 同步 tick 计算本机
+  struct_hash（流式 `rtdbd_digest_*`）并启用校验。
+- **`rtdbd_host` 共享宿主库**：新增产品无关 C++17 静态库目标 `rtdbd_host`
+  （`InduRTDB::rtdbd_host`，公开链接 `InduRTDB::rtdbd_embed`，安装并纳入
+  `InduRTDBTargets` 导出）与公共头 `<rtdbd_host/point_model.h|change_sink.h|runtime.h|fake_runtime.h|embedded_runtime.h>`：
+  点模型（类型/权限数值与 InduRTDB 宏静态锁定）、Runtime 端口与业务码域、
+  `EmbeddedRuntime`（专用 runtime 线程串行 `rtdbd_embed_*`、旧段目录协调、元数据/启动初值、
+  质量写/本地初始化/运行期目录追加、变更通知抑制与回调重入拒绝、`Stop(kPreserve)` 保段）、
+  `FakeRuntime` 纯内存契约替身。
+- **测试**：新增 `tests/host/test_host_point_model.cpp`、
+  `tests/host/test_host_embedded_runtime.cpp`（质量/元数据/初值/追加/变更抑制/保段重启/
+  回调重入）、`tests/host/test_host_consumer_link.cpp`（仅公共头链接
+  `InduRTDB::rtdbd_host`）；`test_embed_runtime` 增 `DispatchWriteExCarriesBaseQualityAnd
+  RejectsBadCode`、`SetMetaAndLocalInitWriteDoNotEmitChangeOrNormalizeTs`、
+  `CatalogAppendWhileRunningAndRejectsGaps`；`test_c_select_source` 增
+  `SelectSource.StructHashMismatchCandidatesAreDropped`。
+
 ### Added
 - **rtdbd_embed 宿主数据面 API（issue #44，ABI v2）**：公共头新增
   `rtdbd_embed_prepare/start_prepared` 两阶段生命周期（`start` 保持兼容）、

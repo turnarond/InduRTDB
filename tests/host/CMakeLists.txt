@@ -16,3 +16,10 @@ target_link_libraries(test_host_embedded_runtime PRIVATE
 set_target_properties(test_host_embedded_runtime PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME test_host_embedded_runtime COMMAND test_host_embedded_runtime)
+
+# 消费者链接检查：仅包含公共头，链接导出别名 InduRTDB::rtdbd_host
+add_executable(test_host_consumer_link test_host_consumer_link.cpp)
+target_link_libraries(test_host_consumer_link PRIVATE InduRTDB::rtdbd_host)
+set_target_properties(test_host_consumer_link PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME test_host_consumer_link COMMAND test_host_consumer_link)

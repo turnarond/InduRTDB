@@ -117,6 +117,15 @@ issue #44 起公共头（ABI v2）进一步提供宿主数据面：`rtdbd_embed_
 `read/batch_read/list/get_meta/find_by_name`、程序化目录 `catalog_scan/validate/register`
 （预启动旧段全量校验、零副作用批量注册）、跨线程 `wakeup`、`RTDBD_EMBED_ABI_VERSION/`
 `RTDBD_EMBED_CAP_*`/`rtdbd_embed_capabilities()`，以及 change 事件 v2（string/source）。
+
+v3.13（公共头 `RTDBD_EMBED_ABI_VERSION=3`）新增带基础质量的宿主写
+`rtdbd_embed_dispatch_write_ex`（`rtdbd_embed_write_req_ex_t` 72B，基础质量与 EURange
+量程位合成）、元数据设置 `rtdbd_embed_set_meta`、本地初始化写
+`rtdbd_embed_local_init_write`（不归一化 0 时间戳/不推进 epoch/不触发通知）、运行期纯追加
+目录 `rtdbd_embed_catalog_append`，以及选源按 `struct_hash` 拒收不同构候选；同时在
+`rtdbd_embed` 之上提供产品无关共享宿主库 `rtdbd_host`（别名 `InduRTDB::rtdbd_host`，公共头
+`<rtdbd_host/*>`：点模型 / Runtime 端口 / EmbeddedRuntime / FakeRuntime），供 datahub 与
+node-server 等宿主共用。
 详见 [`docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md`](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md)。
 
 ### 背压
@@ -198,7 +207,7 @@ v3.1.0 — 纯 C11 重写,C++ API 已移除。共享内存布局与 v2.x 逐字�
 ## 文档
 
 - [集成指南](docs/05-SDK手册/04-集成指南.md) — find_package / pkg-config / FetchContent 三种集成方式
-- [rtdbd 嵌入式运行时指南](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md) — issue #42：rtdbd_embed 库目标、生命周期 API、回调与资源预算
+- [rtdbd 嵌入式运行时指南](docs/05-SDK手册/06-rtdbd嵌入式运行时指南.md) — issue #42/#44 + v3.13：rtdbd_embed 库目标、生命周期 API、数据面/质量写/目录追加与 `rtdbd_host` 共享宿主库
 - [完整文档目录](docs/README.md) — 白皮书、设计、API 参考等
 
 ## 许可证
