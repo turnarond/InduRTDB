@@ -43,6 +43,7 @@
 #include "vsoa/vsoa_adapter.h"
 #include "vsoa/vsoa_connector.h" /* S2b：peer connector fd 合并 */
 #include "cluster/rtdbd_select_source.h" /* P10/P11：选源 */
+#include "cluster/rtdbd_digest.h" /* 选源同构门槛：本机 struct_hash */
 #include <arpa/inet.h>    /* S2b：--vsoa-bind 具体 IPv4 校验 */
 #include <sys/select.h>   /* FD_SETSIZE / fd_set：§8.3-3 单线程统一 poll 用 */
 #endif
@@ -2036,6 +2037,24 @@ static void rtdbd_pull_apply_cb(void *ctx, const uint32_t *ids,
 /* P10/P11：同步 tick——合并主动/被动候选、选源，胜者非本机且 epoch 更高时
  * 主动分页拉取 /sync/snapshot/full（收齐后回调 S5e apply）。 */
 #ifdef INDURTDB_ENABLE_VSOA
+/* 本机点集结构摘要（struct_hash）：与 vsoa_adapter 的 sync_local_digest 同源，
+ * 遍历已注册命名点。选源按此拒收不同构候选，避免跨点表拉取污染。 */
+static uint64_t rtdbd_local_struct_hash(void)
+{
+    if (!g_h) return 0u;
+    rtdbd_digest_ctx_t ctx;
+    rtdbd_digest_init(&ctx);
+    for (uint32_t id = 0u; id < g_max_points; ++id) {
+        indurtdb_point_t pt;
+        if (indurtdb_h_read_point(g_h, id, &pt) != 0) continue;
+        if (pt.name[0] == '\0') continue;
+        rtdbd_digest_update(&ctx, &pt);
+    }
+    rtdbd_digest_t d;
+    if (!rtdbd_digest_finalize(&ctx, &d)) return 0u;
+    return d.struct_hash;
+}
+
 static void rtdbd_p10p11_sync_tick(void)
 {
     if (!g_connector || (!g_vsoa && !g_vsoa_peer)) return;
@@ -2069,7 +2088,7 @@ static void rtdbd_p10p11_sync_tick(void)
     rtdbd_sync_stats_set_selection(nc, false, 0u, false);
     if (nc == 0u) return;
     rtdbd_source_result_t res;
-    if (!rtdbd_select_source(cands, nc, &res, NULL)) return;
+    if (!rtdbd_select_source_ex(cands, nc, rtdbd_local_struct_hash(), true, &res, NULL)) return;
     rtdbd_sync_stats_set_selection(nc, true, res.winner_epoch,
                                    strcmp(res.winner_node_id, self) == 0);
     /* 两门 + 非本机（纯判据函数可单测可证伪）：门1 known_max>current 防御观察点遗漏，

@@ -73,4 +73,5 @@ TEST(RtdbdCandidateSet, DuplicatesDoNotChangeWinner)
     ASSERT_TRUE(rtdbd_select_source(out, n, &r, "fnv1a64-v1:0000:0000:1"));
     EXPECT_STREQ(r.winner_node_id, "node-z");
     EXPECT_EQ(r.valid_candidate_count, 2u);
+    EXPECT_EQ(r.struct_mismatch_dropped, 0u); /* 旧接口不启用同构校验 */
 }

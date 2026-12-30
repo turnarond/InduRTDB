@@ -41,6 +41,7 @@ TEST(P10P11, SelectSourcePicksMaxEpochNode)
     ASSERT_TRUE(rtdbd_select_source(c, 2u, &r, "fnv1a64-v1:local:3"));
     EXPECT_EQ(r.winner_epoch, 7u);
     EXPECT_EQ(std::strcmp(r.winner_node_id, "b"), 0);
+    EXPECT_EQ(r.struct_mismatch_dropped, 0u);
 }
 
 TEST(P10P11, DualSourceNotTautology)
