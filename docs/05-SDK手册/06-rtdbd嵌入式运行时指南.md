@@ -685,7 +685,9 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
   与新函数；旧 ABI v2 消费者可继续使用既有接口。
 - **同步选源同构门槛（v3.13）**：集群选源按候选 `struct_hash` 与本机 struct_hash 比对，
   不一致的候选不参与选源并计入 `struct_mismatch_dropped`；全部候选不同构时选源返回 false
-  （上层不拉取，不制造伪胜者）。异构点表节点需清段/统一目录后再加入集群。
+  （上层不拉取，不制造伪胜者）。同步 tick 在该计数变化时写 WARN 日志（含剔除数/候选数/
+  是否选中），`rtdbd_select_source_json` 输出 `struct_mismatch_dropped` 字段供诊断。
+  异构点表节点需清段/统一目录后再加入集群。
 - **目录/保段约束**：旧段 `max_points` 与 `max_subscribers` 必须与本次配置完全一致；
   不一致时 attach 被 fail-closed 拒绝（`prepare` 返回 `RTDBD_EMBED_ERR_SHM` 且保留旧段，
   同时规避 issue #31 缺陷 B 的按小尺寸 mmap 越界风险）。
@@ -723,7 +725,7 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
 
 | 公共头 | 内容 |
 |---|---|
-| `<rtdbd_host/point_model.h>` | `PointType`（数值与 `INDURTDB_TYPE_*` 静态锁定：Bool=0/Int32=1/Double=2/String=3/Int64=4/UInt32=5/Float=6）、`PointAccess`（ReadOnly=1/ReadWrite=3）、`PointValue`、`PointMeta`（eur_min/eur_max/deadband/flags）、`PointDef`（含 `has_meta`/`has_initial`/`initial_quality`）、`ValidatePointValue`、`IsValidPointName` |
+| `<rtdbd_host/point_model.h>` | `PointType`（数值与 `INDURTDB_TYPE_*` 静态锁定：Bool=0/Int32=1/Double=2/String=3/Int64=4/UInt32=5/Float=6）、`PointAccess`（ReadOnly=1/ReadWrite=3）、`PointValue`、`PointMeta`（eur_min/eur_max/deadband/flags/timeout_ms）、`PointDef`（含 `has_meta`/`has_initial`/`initial_quality`）、`ValidatePointValue`、`IsValidPointName` |
 | `<rtdbd_host/change_sink.h>` | `ChangeOrigin`（kDispatch/kSyncApply/kTimeoutQuality）、`ChangeEvent`（point/value/quality/effective_ts_ns/origin/changed）、`ChangeSink` |
 | `<rtdbd_host/runtime.h>` | `StopMode`（kPreserve/kDestroy）、`RuntimeCapabilities`、`RuntimeConfig`、响应类型（`ReadItemResult`/`ReadResponse`/`WriteItem`（含 `base_quality`）/`WriteItemResult`（含 `quality`）/`WriteResponse`/`ListRequest`/`ListResponse`/`PointInfo`）、错误码常量（0/40001/40101/40301/40401/40901/42901/50001）与抽象端口 `Runtime` |
 | `<rtdbd_host/fake_runtime.h>` | `FakeRuntime`：纯内存契约替身（能力全开、生命周期日志、`SetReady`/`SetStorageDown` 注入） |
@@ -733,7 +735,8 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
 
 - `Prepare(config, catalog, &error)` 校验并建立目录/存储；`Start(&error)` 仅 Prepare 成功后
   允许；`IsReady()` 为 false 时 Read/Write/WriteLocalInit/List 整批返回请求级 40901 且无
-  `results`/`points`；`Stop(mode, &error)` 幂等。
+  `results`/`points`；`Stop(mode, &error)` 幂等。宿主目录点名全局唯一（按 name 寻址，
+  不区分 partition 同名点）。
 - `Read` 逐项返回 `value/quality/ts_ns`（`ts_ns` 口径：`source_ts_ns` 非 0 取之，否则入库
   `timestamp_ns`）；点名非法 40001、未注册 40401。
 - `Write` 最终值语义：逐项校验点名/存在/可写/类型与值（`ValidatePointValue`）/时间戳非负/
@@ -743,7 +746,9 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
   用于启动初值和本地初始化（不参与集群同步）。
 - `List`：按点名字节序升序 + prefix 过滤 + cursor 严格大于续页 + limit 缺省 256/上限 1024。
 - `AppendCatalog(defs, &error)`：纯追加点表目录（ID 从当前最大 +1 连续）；与 `EmbeddedRuntime`
-  的冻结目录映射同步更新。
+  的冻结目录映射同步更新。定义在追加前完整校验（点名/类型/权限/元数据语义/初值与只读
+  冲突等），非法定义不改目录；若极端内部故障导致追加后初值写失败，错误文本会注明目录可能
+  已包含追加点。
 - `SetChangeSink(sink)`：不持有所有权；回调在 runtime 线程同步执行，仅值或质量变化时通知；
   失败写不通知；回调内重入公共 API 返回 50001（生命周期返回 false）；`Stop` 清空 sink 并
   join 后无回调。
@@ -756,17 +761,23 @@ OFF 构建建议调用线程栈 ≥ 16KiB，ON 构建另含 libvsoa 调用栈，
   同名字段合并规则：构造期 options 非默认值时覆盖 config，否则采用 config 值。
 - 专用 runtime 线程串行执行全部 `rtdbd_embed_*` 调用（任务队列 + `rtdbd_embed_wakeup`，
   poll 50ms）；公共方法任意线程可调；`Stop` 在 runtime 线程执行并 join。
-- `Prepare`：`rtdbd_embed_prepare` → 旧段为空时全量 `catalog_register`；旧段非空时
-  `catalog_validate`：MISSING 按 ID 连续分组 `catalog_register` 增量补齐（记为新建点，保留
-  旧点值），EXTRA/MISMATCH fail-closed 返回 false 且不改旧段；对 `has_meta` 的点调用
-  `rtdbd_embed_set_meta`。
+- `Prepare`：入口先做完整预检（点名/类型/权限；元数据镜像 `indurtdb_validate_point_meta`
+  语义：EUR 有限且 `min < max`、deadband ≥ 0、百分比 ≤ 100、`TIMEOUT` 位与 `timeout_ms > 0`
+  一致；`initial_quality ≤ 10` 且初值类型/值合法；只读点带 `has_initial` 直接拒绝）→
+  `rtdbd_embed_prepare` → 旧段为空时全量 `catalog_register`；旧段非空时 `catalog_validate`
+  取回**全量**差异（不设 4096 上限，支持大规模纯追加保段重启）：MISSING 按 ID 连续分组
+  `catalog_register` 增量补齐（记为新建点，保留旧点值），EXTRA/MISMATCH fail-closed 返回
+  false 且不改旧段；`has_meta` 的点调用 `rtdbd_embed_set_meta`（`timeout_ms` 小端写入
+  `reserved[0..3]`），既有旧段点先应用元数据（失败回滚旧元数据）再注册 MISSING 点，避免
+  set_meta 失败时旧段已被写入新点。
 - `Start`：`rtdbd_embed_start_prepared` → 仅对本次新建点且 `has_initial` 的点调用
   `rtdbd_embed_local_init_write` 应用初值（`source_ts_ns=0` 不归一化、不触发变更通知），
-  `Stop(kPreserve)` 后同目录重启的旧点值不会被初值覆盖。
+  `Stop(kPreserve)` 后同目录重启的旧点值不会被初值覆盖；初值失败时新建段（旧段无命名点）
+  以 `stop(false)` 清理、既有旧段保留并复位本地状态。
 - `Write` 映射 `rtdbd_embed_dispatch_write_ex`（`base_quality` 与 EURange 量程位合成）；
   `WriteLocalInit` 映射 `rtdbd_embed_local_init_write`；`AppendCatalog` 映射
-  `rtdbd_embed_catalog_append` 并更新目录映射（running 状态对带初值新点立即本地初始化，
-  prepared 阶段追加则延到 Start 按新建点处理）。
+  `rtdbd_embed_catalog_append` 并更新目录映射（运行期追加前已完成元数据/初值/只读校验，
+  running 状态对带初值新点立即本地初始化，prepared 阶段追加则延到 Start 按新建点处理）。
 - `Stop(kPreserve)` 使用 `keep_shm=true`，`Stop(kDestroy)` 使用 `keep_shm=false`；
   `Capabilities()` 由 `rtdbd_embed_capabilities(NULL)` 映射，不虚报能力位。
 - 错误码映射沿用数据面业务码域：NOT_FOUND/UNREGISTERED→40401；INVALID_ARG/DENIED/

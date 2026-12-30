@@ -31,11 +31,17 @@ All notable changes to InduRTDB.
   `FakeRuntime` 纯内存契约替身。
 - **测试**：新增 `tests/host/test_host_point_model.cpp`、
   `tests/host/test_host_embedded_runtime.cpp`（质量/元数据/初值/追加/变更抑制/保段重启/
-  回调重入）、`tests/host/test_host_consumer_link.cpp`（仅公共头链接
+  回调重入/元数据与只读初值预检/大规模纯追加/目录失配/就绪与分页/能力位）、
+  `tests/host/test_host_fake_runtime.cpp`（FakeRuntime 生命周期/40901/质量/归一化/变更/
+  分页/追加初值）、`tests/host/test_host_consumer_link.cpp`（仅公共头链接
   `InduRTDB::rtdbd_host`）；`test_embed_runtime` 增 `DispatchWriteExCarriesBaseQualityAnd
   RejectsBadCode`、`SetMetaAndLocalInitWriteDoNotEmitChangeOrNormalizeTs`、
-  `CatalogAppendWhileRunningAndRejectsGaps`；`test_c_select_source` 增
-  `SelectSource.StructHashMismatchCandidatesAreDropped`。
+  `CatalogAppendWhileRunningAndRejectsGaps`、`DispatchWriteExInvalidItemDoesNotPolluteOthers`、
+  `LocalInitWriteRejectsInvalidItemsWithNoSideEffects`、
+  `CatalogAppendReturnsFullWhenCapacityExhaustedAndStoppedIsState`；`test_c_select_source` 增
+  `SelectSource.StructHashMismatchCandidatesAreDropped`、`StructHashMismatchReportedInJson`；
+  `catalog_append` 容量满返回 `FULL`；独立复核 6 项 Important 修复闭环（见变更卡与
+  `docs/03-设计文档/reviews/v3.13.0-rtdbd_host与ABI-v3-独立复核.md`）。
 
 ### Added
 - **rtdbd_embed 宿主数据面 API（issue #44，ABI v2）**：公共头新增
